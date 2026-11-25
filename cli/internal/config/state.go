@@ -2,7 +2,6 @@ package config
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -41,44 +40,50 @@ func DefaultStatePath() string {
 }
 
 // LoadState reads the active CLI state from disk. If the file does not exist, an empty State is returned.
+// func (o *Options) LoadState() (*State, error) {
+// 	path := o.stateFilePath()
+// 	raw, err := os.ReadFile(path)
+// 	if err != nil {
+// 		if errors.Is(err, os.ErrNotExist) {
+// 			return &State{}, nil
+// 		}
+// 		return nil, fmt.Errorf("read state file: %w", err)
+// 	}
+// 	if len(strings.TrimSpace(string(raw))) == 0 {
+// 		return &State{}, nil
+// 	}
+// 	var st State
+// 	if err := json.Unmarshal(raw, &st); err != nil {
+// 		return nil, fmt.Errorf("parse state file: %w", err)
+// 	}
+// 	return &st, nil
+// }
+
+// // SaveState writes the active CLI state to disk.
+// func (o *Options) SaveState(st *State) error {
+// 	if st == nil {
+// 		st = &State{}
+// 	}
+// 	path := o.stateFilePath()
+// 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+// 		return fmt.Errorf("create state dir: %w", err)
+// 	}
+// 	raw, err := json.MarshalIndent(st, "", "  ")
+// 	if err != nil {
+// 		return fmt.Errorf("encode state: %w", err)
+// 	}
+// 	if err := os.WriteFile(path, raw, 0o600); err != nil {
+// 		return fmt.Errorf("write state file: %w", err)
+// 	}
+// 	return nil
+// }
 func (o *Options) LoadState() (*State, error) {
-	path := o.stateFilePath()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return &State{}, nil
-		}
-		return nil, fmt.Errorf("read state file: %w", err)
-	}
-	if len(strings.TrimSpace(string(raw))) == 0 {
-		return &State{}, nil
-	}
-	var st State
-	if err := json.Unmarshal(raw, &st); err != nil {
-		return nil, fmt.Errorf("parse state file: %w", err)
-	}
-	return &st, nil
+	return &State{}, nil
 }
 
-// SaveState writes the active CLI state to disk.
 func (o *Options) SaveState(st *State) error {
-	if st == nil {
-		st = &State{}
-	}
-	path := o.stateFilePath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("create state dir: %w", err)
-	}
-	raw, err := json.MarshalIndent(st, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode state: %w", err)
-	}
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		return fmt.Errorf("write state file: %w", err)
-	}
 	return nil
 }
-
 // SetActiveBrowser sets the active browser ID in state and resets the active page ID if the browser changed.
 func (o *Options) SetActiveBrowser(browserID string) error {
 	st, err := o.LoadState()

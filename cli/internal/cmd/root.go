@@ -38,8 +38,8 @@ func NewRootCmd() *cobra.Command {
 	rootCmd.AddCommand(
 		browsers.NewCmd(opts),
 		pages.NewCmd(opts),
-		newUseCmd(opts),
-		newStatusCmd(opts),
+		// newUseCmd(opts),
+		// newStatusCmd(opts),
 	)
 
 	return rootCmd

@@ -36,34 +36,31 @@ If the server is not running:
 
 If `dist/index.js` is missing in the source repo, build it first (`pnpm run build`); if `bin/ab.exe` is missing, build it with `go build -o ./bin/ab.exe ./cli`.
 
-## Step 2: Select Browser and Page Context
+## Step 2: Select Browser and Page Target
 
 The server automatically creates a default browser and page on startup.
 
-On a clean machine (empty `state.json`), `ab` read/action commands (`pages list`, `pages create`, `pages update`, `pages snapshot`, `pages click`, `pages fill`, `pages wait`, `pages screenshot`, `pages scroll`, `pages reload`) **automatically query `GET /api/v1/browsers`**, select the sole active (or default) browser and page, and persist them in `state.json`. You can jump straight to Step 3 without manually running `browsers list` -> `use browser` -> `pages list` -> `use page`.
+Persistent CLI state (`state.json`, `use`, `status`) is disabled. For `ab` read/action commands (`pages list`, `pages create`, `pages update`, `pages snapshot`, `pages click`, `pages fill`, `pages wait`, `pages screenshot`, `pages scroll`, `pages reload`), the CLI **automatically queries `GET /api/v1/browsers`** and selects the sole active (or default) browser and page when IDs are not passed explicitly. You can jump straight to Step 3 when working with the default session/tab.
 
-Use the context commands below when you need multiple sessions/tabs or want to switch explicitly (note: destructive `browsers delete` and `pages delete` never auto-select from an empty state and require an explicit ID or saved context):
+When working with multiple sessions/tabs, pass `--browser-id <id>` and `[page-id]` explicitly (or set `AGB_BROWSER_ID` / `AGB_PAGE_ID`). Note: destructive `browsers delete` and `pages delete` never auto-select and always require an explicit ID (or env var):
 
 ```powershell
 # List browsers (use --json for structured parsing)
 ab browsers list --json
 
-# Set active browser in CLI state (or create/delete one, optionally choosing engine/humanize)
-ab use browser <browser-id>
+# Create or delete a browser session (optionally choosing engine/humanize)
 ab browsers create --owner-id agent
 ab browsers create --owner-id agent --engine camoufox --humanize
 ab browsers create --owner-id agent --engine puppeteer --humanize=false
 ab browsers delete <browser-id>
 
-# List pages in the active browser, or open a new page (also sets it active)
+# List pages in a browser, or open a new page
 ab pages list --json
+ab pages list --browser-id <browser-id> --json
 ab pages create --url "https://example.com"
-
-# Check active browser & page context
-ab status
 ```
 
-To avoid state collisions across concurrent agents, pass `--browser-id <id>`, `[page-id]`, or set `AGB_BROWSER_ID` / `AGB_PAGE_ID` and `AGENTIC_BROWSER_URL` (defaults to `http://localhost:3777`).
+You can also override defaults via `AGB_BROWSER_ID`, `AGB_PAGE_ID`, and `AGENTIC_BROWSER_URL` (defaults to `http://localhost:3777`).
 
 ## Step 3: Inspect and Interact via CLI
 
