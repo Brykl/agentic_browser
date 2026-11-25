@@ -25,7 +25,7 @@ func NewRootCmd() *cobra.Command {
 	}
 
 	rootCmd := &cobra.Command{
-		Use:          "agb",
+		Use:          "ab",
 		Short:        "CLI client for the Agentic Browser API",
 		SilenceUsage: true,
 	}
