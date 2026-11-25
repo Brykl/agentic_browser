@@ -227,4 +227,32 @@ describe('BrowserManager action metadata and snapshot diff', () => {
         expect(summaries.find((b) => b.id === bFalse)?.humanize).toBe(false);
         expect(summaries.find((b) => b.id === bTrue)?.humanize).toBe(true);
     });
+
+    it('assigns sequential browser IDs (1, 2, 3, ...) and advances past custom numeric IDs', async () => {
+        const { page } = createMockPage();
+        const manager = createMockManager(page);
+
+        const b1 = await manager.createBrowser('system', {}, '1');
+        const b2 = await manager.createBrowser('u1', {});
+        const b3 = await manager.createBrowser('u2', {});
+        await manager.closeBrowser(b2);
+        const b4 = await manager.createBrowser('u3', {});
+
+        expect([b1, b2, b3, b4]).toEqual(['1', '2', '3', '4']);
+    });
+
+    it('generates short unique 6-character alphanumeric page IDs', async () => {
+        const { page } = createMockPage();
+        const manager = createMockManager(page);
+        const b1 = await manager.createBrowser('u1', {});
+        const b2 = await manager.createBrowser('u2', {});
+
+        const ids = new Set<string>();
+        for (let i = 0; i < 20; i++) {
+            const pageId = await manager.createPage(i % 2 === 0 ? b1 : b2);
+            expect(pageId).toMatch(/^[0-9a-z]{6}$/);
+            ids.add(pageId);
+        }
+        expect(ids.size).toBe(20);
+    });
 });

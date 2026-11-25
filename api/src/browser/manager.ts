@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomInt } from "node:crypto";
 import {
     type ActionOptions,
     type AgentCursorListener,
@@ -21,6 +21,16 @@ import { computeSnapshotDiff } from "./snapshot-diff.ts";
 const SETTLE_DELAY_MS = 120;
 const TITLE_RETRY_ATTEMPTS = 3;
 const TITLE_RETRY_DELAY_MS = 120;
+const PAGE_ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
+const PAGE_ID_LENGTH = 6;
+
+function generateShortPageId(): string {
+    let id = "";
+    for (let i = 0; i < PAGE_ID_LENGTH; i++) {
+        id += PAGE_ID_ALPHABET[randomInt(PAGE_ID_ALPHABET.length)];
+    }
+    return id;
+}
 
 function delay(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -62,6 +72,8 @@ export class BrowserManager {
     private readonly defaultEngine: string;
     private readonly defaultHumanize: boolean;
     private readonly browsers = new Map<string, BrowserSession>();
+    private nextBrowserId = 1;
+    private readonly usedPageIds = new Set<string>();
 
     constructor(engines: BrowserEngine[], defaultEngine?: string, defaultHumanize = false) {
         if (engines.length === 0) {
@@ -77,6 +89,39 @@ export class BrowserManager {
         }
     }
 
+    private allocateBrowserId(customBrowserId?: string): string {
+        if (customBrowserId !== undefined) {
+            if (/^[1-9]\d*$/.test(customBrowserId)) {
+                const numeric = Number.parseInt(customBrowserId, 10);
+                if (Number.isSafeInteger(numeric) && numeric >= this.nextBrowserId) {
+                    this.nextBrowserId = numeric + 1;
+                }
+            }
+            return customBrowserId;
+        }
+
+        while (this.browsers.has(String(this.nextBrowserId))) {
+            this.nextBrowserId += 1;
+        }
+        const id = String(this.nextBrowserId);
+        this.nextBrowserId += 1;
+        return id;
+    }
+
+    private allocatePageId(customPageId?: string): string {
+        if (customPageId !== undefined) {
+            this.usedPageIds.add(customPageId);
+            return customPageId;
+        }
+
+        let id = generateShortPageId();
+        while (this.usedPageIds.has(id)) {
+            id = generateShortPageId();
+        }
+        this.usedPageIds.add(id);
+        return id;
+    }
+
     async createBrowser(
         ownerId: string,
         config: BrowserLaunchConfig,
@@ -89,7 +134,7 @@ export class BrowserManager {
         }
 
         const humanize = config.humanize ?? this.defaultHumanize;
-        const browserId = customBrowserId ?? randomUUID();
+        const browserId = this.allocateBrowserId(customBrowserId);
         const browser = await engine.launch({ ...config, humanize });
 
         this.browsers.set(browserId, {
@@ -122,7 +167,7 @@ export class BrowserManager {
         const session = this.browsers.get(browserId);
         if (!session) throw new Error(`Browser ${browserId} not found`);
 
-        const pageId = customPageId ?? randomUUID();
+        const pageId = this.allocatePageId(customPageId);
         const page = await session.browser.newPage(params?.viewport);
 
         session.pages.set(pageId, page);

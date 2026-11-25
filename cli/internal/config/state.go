@@ -13,9 +13,9 @@ import (
 
 const (
 	// DefaultBrowserID matches DEFAULT_BROWSER_ID created on API server startup.
-	DefaultBrowserID = "18c38237-e214-4e9e-a3d9-05193b95837a"
+	DefaultBrowserID = "1"
 	// DefaultPageID matches DEFAULT_PAGE_ID created on API server startup.
-	DefaultPageID = "269cb5c2-0de6-4447-9ec1-620e7e117cf5"
+	DefaultPageID = "default"
 
 	errBrowserIDRequired = "browser ID is required: pass --browser-id, set with 'agb use browser <id>', or create one with 'agb browsers create'"
 	errPageIDRequired    = "page ID is required: pass <page-id>, set with 'agb use page <id>', or create one with 'agb pages create'"

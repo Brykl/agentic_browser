@@ -9,8 +9,8 @@ export function ScrollPageTool(server: McpServer, browserManager: BrowserManager
         {
             description: 'Scroll a page up or down',
             inputSchema: z.object({
-                browserId: z.uuid().describe('Browser ID returned by create-browser'),
-                pageId: z.uuid().describe('Page ID returned by open-page'),
+                browserId: z.string().min(1).describe('Browser ID returned by create-browser'),
+                pageId: z.string().min(1).describe('Page ID returned by open-page'),
                 direction: z.enum(['up', 'down']).describe('Scroll direction: up or down'),
                 px: z.int().positive().describe('Distance to scroll in pixels; must be a positive integer')
             })

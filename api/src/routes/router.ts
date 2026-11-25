@@ -8,8 +8,8 @@ import { CamoufoxEngine } from '../browser/engines/camoufox/engine.ts';
 import type { BrowserLaunchConfig } from '../browser/types.ts';
 
 
-export const DEFAULT_BROWSER_ID = "18c38237-e214-4e9e-a3d9-05193b95837a";
-export const DEFAULT_PAGE_ID = "269cb5c2-0de6-4447-9ec1-620e7e117cf5";
+export const DEFAULT_BROWSER_ID = "1";
+export const DEFAULT_PAGE_ID = "default";
 
 export async function ApiRouter(fastify: FastifyInstance) {
     // const browserManager = new BrowserManager();
