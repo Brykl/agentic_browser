@@ -7,33 +7,71 @@ import type { ChromeProfile } from './chrome-profile.ts';
 class PuppeteerBrowserDriver implements BrowserDriver {
     private readonly browser: Browser;
     private readonly humanize: boolean;
-
-    private readonly chromeMode: boolean;
+    private readonly proxy?: BrowserLaunchConfig['proxy'];
+    private readonly defaultViewport?: { width: number; height: number };
     private startupPage?: Page;
+    private readonly knownPages = new WeakSet<Page>();
+    private readonly pageCreatedListeners = new Set<(page: PageDriver) => void>();
 
-    constructor(browser: Browser, humanize = false, chromeMode = false, startupPage?: Page) {
+    constructor(
+        browser: Browser,
+        humanize = false,
+        proxy?: BrowserLaunchConfig['proxy'],
+        defaultViewport?: { width: number; height: number },
+        startupPage?: Page,
+    ) {
         this.browser = browser;
         this.humanize = humanize;
-        this.chromeMode = chromeMode;
+        this.proxy = proxy;
+        this.defaultViewport = defaultViewport;
         this.startupPage = startupPage;
+
+        this.browser.on('targetcreated', async (target) => {
+            if (target.type() !== 'page') return;
+            try {
+                const page = await target.page();
+                if (!page || this.knownPages.has(page)) return;
+                this.knownPages.add(page);
+                if (this.proxy?.username) {
+                    await page.authenticate({
+                        username: this.proxy.username,
+                        password: this.proxy.password ?? '',
+                    }).catch(() => { });
+                }
+                const driver = new PuppeteerPageDriver(page, this.humanize);
+                for (const cb of this.pageCreatedListeners) {
+                    cb(driver);
+                }
+            } catch {
+                // Ignore closed/transient targets
+            }
+        });
     }
 
-    async newPage(viewport: { width: number; height: number } = { width: 1920, height: 1080 }): Promise<PageDriver> {
+    async newPage(viewport?: { width: number; height: number }): Promise<PageDriver> {
+        const vp = viewport ?? this.defaultViewport ?? { width: 1920, height: 1080 };
         const options: CreatePageOptions = {
             type: 'tab'
         }
         const startupPage = this.startupPage;
         this.startupPage = undefined;
         const page = startupPage && !startupPage.isClosed() ? startupPage : await this.browser.newPage(options);
+        this.knownPages.add(page);
 
-        await page.setViewport(viewport)
+        if (this.proxy?.username) {
+            await page.authenticate({
+                username: this.proxy.username,
+                password: this.proxy.password ?? '',
+            });
+        }
 
-        if (!this.chromeMode) await page.goto("https://google.com")
+        await page.setViewport(vp)
 
         return new PuppeteerPageDriver(page, this.humanize)
     }
 
     async close(): Promise<void> {
+        this.pageCreatedListeners.clear();
         await this.browser.close()
     }
 
@@ -43,6 +81,10 @@ class PuppeteerBrowserDriver implements BrowserDriver {
 
     onDisconnected(cb: () => void): void {
         this.browser.on('disconnected', cb)
+    }
+
+    onPageCreated(cb: (page: PageDriver) => void): void {
+        this.pageCreatedListeners.add(cb);
     }
 }
 
@@ -63,7 +105,7 @@ export class PuppeteerEngine implements BrowserEngine {
             const browser = await this.launchChrome(this.chromeProfile);
             try {
                 const startupPage = (await browser.pages()).find(page => page.url() === 'about:blank');
-                return new PuppeteerBrowserDriver(browser, humanize, true, startupPage);
+                return new PuppeteerBrowserDriver(browser, humanize, undefined, config.viewport, startupPage);
             } catch (error) {
                 await browser.close();
                 throw error;
@@ -79,7 +121,7 @@ export class PuppeteerEngine implements BrowserEngine {
             ...(args.length > 0 ? { args } : {}),
         }
         const browser = await (await import('puppeteer')).default.launch(options);
-        return new PuppeteerBrowserDriver(browser, humanize)
+        return new PuppeteerBrowserDriver(browser, humanize, config.proxy, config.viewport)
     }
 
     private async launchChrome(profile: ChromeProfile): Promise<Browser> {

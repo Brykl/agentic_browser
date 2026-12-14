@@ -39,7 +39,7 @@ Check health first before starting a duplicate process:
 curl.exe -sS http://127.0.0.1:3777/api/v1/health
 ```
 
-Check that both ok and ready are true.
+Check that both `ok` and `ready` are `true`.
 
 If the server is not running:
 1. Start `node "<plugin_root>\dist\index.js"` with `run_command` and `IsDaemon: true` (never block on a foreground server).
@@ -53,7 +53,7 @@ If `dist/index.js` is missing in the source repo, build it first (`pnpm run buil
 
 The server automatically creates a default browser and page on startup.
 
-Persistent CLI state (`state.json`, `use`, `status`) is disabled. For `ab` read/action commands (`pages list`, `pages create`, `pages update`, `pages snapshot`, `pages click`, `pages fill`, `pages wait`, `pages screenshot`, `pages scroll`, `pages reload`), the CLI **automatically queries `GET /api/v1/browsers`** and selects the sole active (or default) browser and page when IDs are not passed explicitly. You can jump straight to Step 3 when working with the default session/tab.
+Persistent CLI state (`state.json`, `use`, `status`) is disabled. For `ab` read/action commands (`pages list`, `pages create`, `pages update`, `pages snapshot`, `pages click`, `pages fill`, `pages wait`, `pages screenshot`, `pages captcha`, `pages handoff`, `pages scroll`, `pages reload`), the CLI **automatically queries `GET /api/v1/browsers`** and selects the sole active (or default) browser and page when IDs are not passed explicitly. You can jump straight to Step 3 when working with the default session/tab.
 
 When working with multiple sessions/tabs, pass `--browser-id <id>` and `[page-id]` explicitly (or set `AGB_BROWSER_ID` / `AGB_PAGE_ID`). Note: destructive `browsers delete` and `pages delete` never auto-select and always require an explicit ID (or env var):
 
@@ -84,28 +84,61 @@ All page actions (`click`, `fill`, `wait`, `update`, `reload`, `scroll`, `create
 ab pages snapshot
 ab pages snapshot --full
 
-# Save a numbered PNG screenshot to screenshots/ (prints saved file path)
+# Save a numbered PNG screenshot to screenshots/ (full viewport, full scrollable page, single element ref, or explicit clip)
 ab pages screenshot
+ab pages screenshot --full-page
+ab pages screenshot --ref e42 --padding 8
+ab pages screenshot --clip 100,150,300,400
 
-# 2. Act using ref IDs from the latest snapshot (add --snapshot or --diff to inspect the result in 1 turn)
+# Detect a visible captcha (reCAPTCHA / hCaptcha / Turnstile) and save a cropped screenshot of just the widget
+ab pages captcha
+ab pages captcha --padding 8
+
+# 2. Act using ref IDs from the latest snapshot (or viewport/clip coordinates via --at / --offset)
 ab pages click --ref e5 --snapshot
-ab pages click --ref e5 --diff
-ab pages fill --ref e8 --value "search query"
+ab pages click --ref e5 --double --diff
+ab pages click --ref e5 --button right --diff
+ab pages click --at 420,380 --diff
+ab pages click --at 65,90 --offset 120,80 --diff
+ab pages hover --ref e5 --diff
+ab pages fill --ref e8 --value "search query" --submit --diff
+ab pages fill --ref e8 --value " more text" --append
 # Fill multiple form fields in a single request (prefer this over repeated fill calls)
 ab pages fill -f e8="user@example.com" -f e9="secret" --diff
 ab pages fill --fields-json '[{"ref":"e8","value":"line1\nline2"}]'
+ab pages press --key Enter --diff
+ab pages press --key "Control+Enter" --diff
+ab pages select --ref e12 --value "us" --diff
+ab pages upload --ref e15 --file "./report.pdf" --diff
 ab pages scroll --top 500 --diff
+ab pages scroll --ref e20 --top 400 --diff
 ab pages scroll-info
+ab pages dialog --action accept --text "confirmed"
+ab pages eval --expr "document.title"
 
-# 3. Wait for async navigation, redirects, load state, or visible text
+# 3. Wait for async navigation, redirects, load state, visible text, or disappearing text
 ab pages wait --url "/dashboard" --timeout 15s --snapshot
 ab pages wait --text "Order confirmed" --load networkidle --diff
+ab pages wait --text-gone "Loading..." --diff
 ab pages wait --load domcontentloaded
 
-# 4. Navigate or reload (with immediate snapshot)
+# 4. Navigate, reload, or move in history (with immediate snapshot)
 ab pages update --url "https://example.com/next" --snapshot
+ab pages back --snapshot
+ab pages forward --snapshot
 ab pages reload --snapshot
+
+# 5. Human-in-the-loop handoff (e.g. when blocked by a CAPTCHA or 2FA prompt)
+ab pages handoff --captcha --reason "captcha" --message "Please solve the captcha in the live UI" --timeout 5m --diff
+ab pages handoff --ref e42 --reason "verification" --diff
 ```
+
+## Handling CAPTCHAs & Human Handoff
+
+Never attempt to solve or bypass CAPTCHAs automatically. When a page displays a CAPTCHA (reCAPTCHA, hCaptcha, Cloudflare Turnstile) or human-verification step:
+1. Run `ab pages captcha` (or `ab pages screenshot --ref <ref>`) to save a cropped screenshot of just the challenge widget.
+2. Share the cropped screenshot and the live UI URL (`http://localhost:3777`) with the user.
+3. Run `ab pages handoff --captcha --reason "captcha" --diff` to highlight the widget in the Live Web UI, display the handoff banner (**Done** / **Cancel** + optional note), and wait until the user completes it and clicks **Done**.
 
 **Important rules:**
 - Element `[ref]` mappings are cleared on page navigation (`framenavigated`). Prefer passing `--snapshot` or `--diff` directly on `click`, `fill`, `wait`, `update`, `reload`, `scroll`, or `create` to avoid separate `pages get` + `pages snapshot` round-trips.

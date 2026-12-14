@@ -1,22 +1,35 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { AppBar, type BrowserSummary, type PageSummary } from "./components/AppBar";
 import Box from "@mui/material/Box";
 import { LiveViewBrowser, type LiveViewHandle } from "./components/LiveView";
-import type { AgentCursorEvent, ClientMessage, Viewport } from "./input-protocol";
+import type { AgentCursorEvent, ClientMessage, HandoffInfo, Viewport } from "./input-protocol";
 
 type WsServerMessage =
   | { type: "viewport"; width: number; height: number }
-  | ({ type: "agent-cursor" } & AgentCursorEvent);
+  | ({ type: "agent-cursor" } & AgentCursorEvent)
+  | { type: "handoff"; handoff: HandoffInfo | null };
+
+function formatRemaining(ms: number): string {
+  const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
 
 function App() {
   const wsRef = useRef<WebSocket | null>(null);
   const liveViewRef = useRef<LiveViewHandle>(null);
+  const noteInputId = useId();
   const [viewport, setViewport] = useState<Viewport | undefined>();
   const [connected, setConnected] = useState(false);
   const [browsers, setBrowsers] = useState<BrowserSummary[]>([]);
   const [pages, setPages] = useState<PageSummary[]>([]);
   const [currentBrowser, setCurrentBrowser] = useState<string | undefined>();
   const [currentPage, setCurrentPage] = useState<string | undefined>();
+  const [handoff, setHandoff] = useState<HandoffInfo | null>(null);
+  const [handoffNote, setHandoffNote] = useState("");
+  const [resolvingHandoff, setResolvingHandoff] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
 
   const send = useCallback((msg: ClientMessage) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
@@ -50,6 +63,12 @@ function App() {
     },
     [],
   );
+
+  useEffect(() => {
+    if (!handoff) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [handoff]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -108,6 +127,8 @@ function App() {
   useEffect(() => {
     if (!currentBrowser || !currentPage) {
       setConnected(false);
+      setHandoff(null);
+      setHandoffNote("");
       liveViewRef.current?.clear();
       setViewport(undefined);
       return;
@@ -125,6 +146,8 @@ function App() {
     }).toString();
 
     setConnected(false);
+    setHandoff(null);
+    setHandoffNote("");
     liveViewRef.current?.clear();
     setViewport(undefined);
 
@@ -146,6 +169,13 @@ function App() {
             setViewport({ width: data.width, height: data.height });
           } else if (data.type === "agent-cursor") {
             liveViewRef.current?.updateAgentCursor(data);
+          } else if (data.type === "handoff") {
+            setHandoff(data.handoff);
+            setNow(Date.now());
+            if (!data.handoff) {
+              setHandoffNote("");
+              setResolvingHandoff(false);
+            }
           }
           return;
         }
@@ -171,6 +201,37 @@ function App() {
       ws?.close();
     };
   }, [currentBrowser, currentPage]);
+
+  const handleResolveHandoff = async (outcome: "resolved" | "cancelled") => {
+    if (!handoff || resolvingHandoff) return;
+    setResolvingHandoff(true);
+    try {
+      const trimmedNote = handoffNote.trim();
+      const res = await fetch(
+        `/api/v1/browsers/pages/${encodeURIComponent(handoff.pageId)}/handoff/resolve`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            browserId: handoff.browserId,
+            outcome,
+            ...(trimmedNote ? { note: trimmedNote } : {}),
+          }),
+        },
+      );
+      if (res.ok) {
+        setHandoff(null);
+        setHandoffNote("");
+        if (currentBrowser) {
+          void fetchPages(currentBrowser);
+        }
+      }
+    } catch (err) {
+      console.error("Failed to resolve handoff:", err);
+    } finally {
+      setResolvingHandoff(false);
+    }
+  };
 
   const handleCreateBrowser = async () => {
     try {
@@ -263,6 +324,10 @@ function App() {
     }
   };
 
+  const remainingMs = handoff
+    ? handoff.createdAt + handoff.timeoutMs - now
+    : 0;
+
   return (
     <Box sx={{ height: "100dvh", display: "flex", flexDirection: "column" }}>
       <AppBar
@@ -281,6 +346,137 @@ function App() {
         onClosePage={(id) => void handleClosePage(id)}
         onUpdatePageUrl={handleUpdatePageUrl}
       />
+      {handoff && (
+        <Box
+          role="alert"
+          className="handoff-banner"
+          sx={{
+            flexShrink: 0,
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 1.25,
+            px: 1.5,
+            py: 0.85,
+            bgcolor: "#291d09",
+            borderBottom: "1px solid #92400e",
+            color: "#fef3c7",
+            fontSize: "0.8125rem",
+            fontFamily:
+              'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+          }}
+        >
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1, minWidth: 0 }}>
+            <Box
+              component="span"
+              aria-hidden="true"
+              sx={{
+                width: 8,
+                height: 8,
+                borderRadius: "50%",
+                bgcolor: "#f59e0b",
+                flexShrink: 0,
+              }}
+            />
+            <Box component="span" sx={{ fontWeight: 600 }}>
+              Agent needs your help ({handoff.reason})
+            </Box>
+            {handoff.message && (
+              <Box component="span" sx={{ color: "#fde68a" }}>
+                — {handoff.message}
+              </Box>
+            )}
+            <Box
+              component="span"
+              sx={{
+                color: "#fcd34d",
+                fontVariantNumeric: "tabular-nums",
+                fontSize: "0.75rem",
+              }}
+            >
+              ({formatRemaining(remainingMs)})
+            </Box>
+          </Box>
+
+          <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, flexWrap: "wrap" }}>
+            <label htmlFor={noteInputId} className="visually-hidden">
+              Optional note for the agent
+            </label>
+            <Box
+              id={noteInputId}
+              component="input"
+              type="text"
+              value={handoffNote}
+              placeholder="Optional note…"
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                setHandoffNote(e.target.value)
+              }
+              onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void handleResolveHandoff("resolved");
+                }
+              }}
+              sx={{
+                minBlockSize: 28,
+                px: 1,
+                borderRadius: "6px",
+                bgcolor: "#1c1407",
+                border: "1px solid #78350f",
+                color: "#fef3c7",
+                fontSize: "0.75rem",
+                fontFamily: "inherit",
+                "&::placeholder": { color: "#d97706" },
+              }}
+            />
+            <Box
+              component="button"
+              type="button"
+              disabled={resolvingHandoff}
+              onClick={() => void handleResolveHandoff("resolved")}
+              sx={{
+                minBlockSize: 28,
+                minInlineSize: 64,
+                px: 1.5,
+                borderRadius: "6px",
+                border: "1px solid #fbbf24",
+                bgcolor: "#f59e0b",
+                color: "#1c1407",
+                fontSize: "0.75rem",
+                fontWeight: 700,
+                fontFamily: "inherit",
+                cursor: resolvingHandoff ? "default" : "pointer",
+                "&:hover": { bgcolor: "#fbbf24" },
+              }}
+            >
+              Done
+            </Box>
+            <Box
+              component="button"
+              type="button"
+              disabled={resolvingHandoff}
+              onClick={() => void handleResolveHandoff("cancelled")}
+              sx={{
+                minBlockSize: 28,
+                minInlineSize: 64,
+                px: 1.25,
+                borderRadius: "6px",
+                border: "1px solid #92400e",
+                bgcolor: "transparent",
+                color: "#fde68a",
+                fontSize: "0.75rem",
+                fontWeight: 500,
+                fontFamily: "inherit",
+                cursor: resolvingHandoff ? "default" : "pointer",
+                "&:hover": { bgcolor: "rgba(245, 158, 11, 0.14)" },
+              }}
+            >
+              Cancel
+            </Box>
+          </Box>
+        </Box>
+      )}
       <Box
         component="main"
         sx={{
@@ -293,6 +489,7 @@ function App() {
         <LiveViewBrowser
           ref={liveViewRef}
           viewport={viewport}
+          highlightBox={handoff?.box}
           connected={connected}
           send={send}
         />

@@ -155,10 +155,49 @@ func (c *Client) ScrollPage(ctx context.Context, pageID string, req ScrollPageRe
 }
 
 // ScreenshotPage calls POST /api/v1/browsers/pages/:id/screenshot.
-func (c *Client) ScreenshotPage(ctx context.Context, browserID, pageID string) (*ScreenshotPageResponse, error) {
+func (c *Client) ScreenshotPage(ctx context.Context, pageID string, req ScreenshotPageRequest) (*ScreenshotPageResponse, error) {
 	var res ScreenshotPageResponse
 	path := "/browsers/pages/" + url.PathEscape(pageID) + "/screenshot"
-	req := ScreenshotPageRequest{BrowserID: browserID}
+	if err := c.doJSON(ctx, http.MethodPost, path, nil, req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// CaptchaPage calls POST /api/v1/browsers/pages/:id/captcha.
+func (c *Client) CaptchaPage(ctx context.Context, pageID string, req CaptchaPageRequest) (*CaptchaPageResponse, error) {
+	var res CaptchaPageResponse
+	path := "/browsers/pages/" + url.PathEscape(pageID) + "/captcha"
+	if err := c.doJSON(ctx, http.MethodPost, path, nil, req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// GetPageHandoff calls GET /api/v1/browsers/pages/:id/handoff?browserId=<id>.
+func (c *Client) GetPageHandoff(ctx context.Context, browserID, pageID string) (*GetHandoffResponse, error) {
+	var res GetHandoffResponse
+	path := "/browsers/pages/" + url.PathEscape(pageID) + "/handoff"
+	if err := c.doJSON(ctx, http.MethodGet, path, browserQuery(browserID), nil, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// HandoffPage calls POST /api/v1/browsers/pages/:id/handoff.
+func (c *Client) HandoffPage(ctx context.Context, pageID string, req HandoffPageRequest) (*HandoffPageResponse, error) {
+	var res HandoffPageResponse
+	path := "/browsers/pages/" + url.PathEscape(pageID) + "/handoff"
+	if err := c.doJSON(ctx, http.MethodPost, path, nil, req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// ResolvePageHandoff calls POST /api/v1/browsers/pages/:id/handoff/resolve.
+func (c *Client) ResolvePageHandoff(ctx context.Context, pageID string, req ResolveHandoffRequest) (*ResolveHandoffResponse, error) {
+	var res ResolveHandoffResponse
+	path := "/browsers/pages/" + url.PathEscape(pageID) + "/handoff/resolve"
 	if err := c.doJSON(ctx, http.MethodPost, path, nil, req, &res); err != nil {
 		return nil, err
 	}
@@ -169,6 +208,86 @@ func (c *Client) ScreenshotPage(ctx context.Context, browserID, pageID string) (
 func (c *Client) WaitPage(ctx context.Context, pageID string, req WaitPageRequest) (*WaitPageResponse, error) {
 	var res WaitPageResponse
 	path := "/browsers/pages/" + url.PathEscape(pageID) + "/wait"
+	if err := c.doJSON(ctx, http.MethodPost, path, nil, req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// PressPage calls POST /api/v1/browsers/pages/:id/press.
+func (c *Client) PressPage(ctx context.Context, pageID string, req PressPageRequest) (*PressPageResponse, error) {
+	var res PressPageResponse
+	path := "/browsers/pages/" + url.PathEscape(pageID) + "/press"
+	if err := c.doJSON(ctx, http.MethodPost, path, nil, req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// SelectPage calls POST /api/v1/browsers/pages/:id/select.
+func (c *Client) SelectPage(ctx context.Context, pageID string, req SelectPageRequest) (*SelectPageResponse, error) {
+	var res SelectPageResponse
+	path := "/browsers/pages/" + url.PathEscape(pageID) + "/select"
+	if err := c.doJSON(ctx, http.MethodPost, path, nil, req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// UploadPage calls POST /api/v1/browsers/pages/:id/upload.
+func (c *Client) UploadPage(ctx context.Context, pageID string, req UploadPageRequest) (*UploadPageResponse, error) {
+	var res UploadPageResponse
+	path := "/browsers/pages/" + url.PathEscape(pageID) + "/upload"
+	if err := c.doJSON(ctx, http.MethodPost, path, nil, req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// HoverPage calls POST /api/v1/browsers/pages/:id/hover.
+func (c *Client) HoverPage(ctx context.Context, pageID string, req HoverPageRequest) (*HoverPageResponse, error) {
+	var res HoverPageResponse
+	path := "/browsers/pages/" + url.PathEscape(pageID) + "/hover"
+	if err := c.doJSON(ctx, http.MethodPost, path, nil, req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// BackPage calls POST /api/v1/browsers/pages/:id/back.
+func (c *Client) BackPage(ctx context.Context, pageID string, req HistoryNavRequest) (*BackPageResponse, error) {
+	var res BackPageResponse
+	path := "/browsers/pages/" + url.PathEscape(pageID) + "/back"
+	if err := c.doJSON(ctx, http.MethodPost, path, nil, req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// ForwardPage calls POST /api/v1/browsers/pages/:id/forward.
+func (c *Client) ForwardPage(ctx context.Context, pageID string, req HistoryNavRequest) (*ForwardPageResponse, error) {
+	var res ForwardPageResponse
+	path := "/browsers/pages/" + url.PathEscape(pageID) + "/forward"
+	if err := c.doJSON(ctx, http.MethodPost, path, nil, req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// EvalPage calls POST /api/v1/browsers/pages/:id/eval.
+func (c *Client) EvalPage(ctx context.Context, pageID string, req EvalPageRequest) (*EvalPageResponse, error) {
+	var res EvalPageResponse
+	path := "/browsers/pages/" + url.PathEscape(pageID) + "/eval"
+	if err := c.doJSON(ctx, http.MethodPost, path, nil, req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// SetDialogPolicy calls POST /api/v1/browsers/pages/:id/dialog.
+func (c *Client) SetDialogPolicy(ctx context.Context, pageID string, req DialogPolicyRequest) (*DialogPolicyResponse, error) {
+	var res DialogPolicyResponse
+	path := "/browsers/pages/" + url.PathEscape(pageID) + "/dialog"
 	if err := c.doJSON(ctx, http.MethodPost, path, nil, req, &res); err != nil {
 		return nil, err
 	}

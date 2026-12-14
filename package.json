@@ -17,7 +17,8 @@
     "fmt": "prettier --write .",
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
     "cli": "pnpm --filter cli dev --",
-    "install:plugin": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/install-plugin.ps1"
+    "install:plugin": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/install-plugin.ps1",
+    "install:plugin:codex": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/install-plugin-codex.ps1"
   },
   "keywords": [],
   "author": "",

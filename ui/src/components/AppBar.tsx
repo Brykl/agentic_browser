@@ -13,6 +13,7 @@ export type BrowserSummary = {
 export type PageSummary = {
   pageId: string;
   url: string;
+  needsHuman?: boolean;
 };
 
 type AppBarProps = {
@@ -304,7 +305,11 @@ export function AppBar({
                 fontSize: "0.75rem",
                 fontWeight: isActive ? 500 : 400,
                 bgcolor: isActive ? "#1b1b26" : "transparent",
-                border: isActive ? "1px solid #2b2b3d" : "1px solid transparent",
+                border: page.needsHuman
+                  ? "1px solid rgba(245, 158, 11, 0.65)"
+                  : isActive
+                    ? "1px solid #2b2b3d"
+                    : "1px solid transparent",
                 color: isActive ? "#f0f0f5" : "#9696ab",
                 "&:hover": {
                   bgcolor: isActive ? "#1b1b26" : "#161622",
@@ -312,6 +317,19 @@ export function AppBar({
                 },
               }}
             >
+              {page.needsHuman && (
+                <Box
+                  component="span"
+                  aria-hidden="true"
+                  sx={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: "50%",
+                    bgcolor: "#f59e0b",
+                    flexShrink: 0,
+                  }}
+                />
+              )}
               <Box
                 component="span"
                 sx={{
@@ -322,6 +340,9 @@ export function AppBar({
                 }}
               >
                 {formatTabLabel(page.url)}
+                {page.needsHuman && (
+                  <span className="visually-hidden"> (Needs human action)</span>
+                )}
               </Box>
               <Box
                 component="button"

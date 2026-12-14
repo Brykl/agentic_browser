@@ -1,6 +1,19 @@
 import { describe, expect, it } from '@jest/globals';
 import { BrowserManager } from './manager.ts';
-import type { BrowserDriver, BrowserEngine, ClickOptions, PageDriver, WaitOptions } from './types.ts';
+import type {
+    Box,
+    BrowserDriver,
+    BrowserEngine,
+    CaptchaInfo,
+    ClickOptions,
+    DialogInfo,
+    DialogPolicy,
+    FillOptions,
+    PageDriver,
+    ScreenshotOptions,
+    ScrollOptions,
+    WaitOptions,
+} from './types.ts';
 import { FillBatchError } from './types.ts';
 import { WaitTimeoutError } from './wait.ts';
 
@@ -11,8 +24,21 @@ function createMockPage(initial = { url: 'https://example.com', title: 'Home', s
         failTitleOnce: false,
         clickNavigated: false,
         lastClickOpts: undefined as ClickOptions | undefined,
+        lastFillOpts: undefined as FillOptions | undefined,
+        lastScrollOpts: undefined as ScrollOptions | undefined,
         lastWaitOpts: undefined as WaitOptions | undefined,
+        lastScreenshotOpts: undefined as ScreenshotOptions | undefined,
+        lastClickedPoint: undefined as { x: number; y: number } | undefined,
+        lastPressedKey: undefined as string | undefined,
+        lastHoveredRef: undefined as string | undefined,
         failWaitTimeout: false,
+        captcha: null as CaptchaInfo | null,
+        boxes: new Map<string, Box>([['e1', { x: 20, y: 30, width: 100, height: 40 }]]),
+        dialogPolicy: { action: 'dismiss' } as DialogPolicy,
+        dialogs: [] as DialogInfo[],
+        historyBack: true,
+        historyForward: true,
+        onClickExtra: undefined as (() => void) | undefined,
     };
 
     const page: PageDriver = {
@@ -28,20 +54,45 @@ function createMockPage(initial = { url: 'https://example.com', title: 'Home', s
             state.url = url;
             state.title = `Title for ${url}`;
         },
+        goBack: async () => {
+            if (state.historyBack) {
+                state.url = 'https://example.com/prev';
+            }
+            return state.historyBack;
+        },
+        goForward: async () => {
+            if (state.historyForward) {
+                state.url = 'https://example.com/next';
+            }
+            return state.historyForward;
+        },
         reload: async () => {},
         close: async () => {},
         snapshot: async () => state.snapshot,
         fullSnapshot: async () => state.fullSnapshot,
         click: async (ref: string, options?: ClickOptions) => {
             state.lastClickOpts = options;
+            state.onClickExtra?.();
             return { clicked: true as const, ref, x: 10, y: 20, navigated: state.clickNavigated };
         },
-        fill: async (ref: string, value: string) => {
+        fill: async (ref: string, value: string, options?: FillOptions) => {
+            state.lastFillOpts = options;
             if (ref === 'missing') {
                 throw new Error('Ref [missing] not found');
             }
             return { filled: true, ref, value };
         },
+        press: async (key: string) => {
+            state.lastPressedKey = key;
+            return { pressed: true as const, key };
+        },
+        select: async (ref: string, values: string[]) => ({ selected: true as const, ref, values }),
+        upload: async (ref: string, files: string[]) => ({ uploaded: true as const, ref, files }),
+        hover: async (ref: string) => {
+            state.lastHoveredRef = ref;
+            return { hovered: true as const, ref, x: 70, y: 50 };
+        },
+        evaluate: async (expression: string) => ({ result: `eval:${expression}` }),
         wait: async (options: WaitOptions) => {
             state.lastWaitOpts = options;
             if (state.failWaitTimeout) {
@@ -54,14 +105,39 @@ function createMockPage(initial = { url: 'https://example.com', title: 'Home', s
             return { waited: true as const, elapsedMs: 42 };
         },
         getScroll: async () => ({ x: 0, y: 0, maxX: 0, maxY: 1000 }),
-        scrollBy: async (left: number, top: number) => ({ x: left, y: top }),
+        scrollBy: async (left: number, top: number, options?: ScrollOptions) => {
+            state.lastScrollOpts = options;
+            return { x: left, y: top };
+        },
+        setDialogPolicy: (policy: DialogPolicy) => {
+            state.dialogPolicy = policy;
+        },
+        consumeDialogs: () => {
+            const drained = state.dialogs;
+            state.dialogs = [];
+            return drained;
+        },
         startScreencast: async () => {
             throw new Error('not implemented');
         },
         dispatchInput: async () => {},
         releaseInput: async () => {},
         setViewport: async (width: number, height: number) => ({ width, height }),
-        screenshot: async () => '/tmp/s.png',
+        screenshot: async (opts?: ScreenshotOptions) => {
+            state.lastScreenshotOpts = opts;
+            const clip = opts?.ref ? state.boxes.get(opts.ref) : opts?.clip;
+            return { path: '/tmp/s.png', ...(clip ? { clip } : {}) };
+        },
+        elementBox: async (ref: string) => {
+            const box = state.boxes.get(ref);
+            if (!box) throw new Error(`Ref [${ref}] not found`);
+            return box;
+        },
+        clickAt: async (x: number, y: number) => {
+            state.lastClickedPoint = { x, y };
+            return { x, y };
+        },
+        findCaptcha: async () => state.captcha,
         onAgentCursor: () => () => {},
         onNavigate: () => {},
         onClose: () => {},
@@ -70,25 +146,32 @@ function createMockPage(initial = { url: 'https://example.com', title: 'Home', s
     return { page, state };
 }
 
-function createMockManager(page: PageDriver): BrowserManager {
+function createMockManager(page: PageDriver): { manager: BrowserManager; emitPopup: (popup: PageDriver) => void } {
+    let pageCreatedCb: ((p: PageDriver) => void) | undefined;
     const driver: BrowserDriver = {
         newPage: async () => page,
         close: async () => {},
         isConnected: () => true,
         onDisconnected: () => {},
+        onPageCreated: (cb) => {
+            pageCreatedCb = cb;
+        },
     };
     const engine: BrowserEngine = {
         name: 'mock',
         launch: async () => driver,
     };
-    return new BrowserManager([engine], 'mock');
+    return {
+        manager: new BrowserManager([engine], 'mock'),
+        emitPopup: (popup: PageDriver) => pageCreatedCb?.(popup),
+    };
 }
 
 describe('BrowserManager action metadata and snapshot diff', () => {
     it('returns url, title, navigated on click and retries transient title errors', async () => {
         const { page, state } = createMockPage();
         state.failTitleOnce = true;
-        const manager = createMockManager(page);
+        const { manager } = createMockManager(page);
         const browserId = await manager.createBrowser('u1', {});
         const pageId = await manager.createPage(browserId);
 
@@ -105,7 +188,7 @@ describe('BrowserManager action metadata and snapshot diff', () => {
 
     it('returns diff after previous snapshot and falls back to compact on navigation', async () => {
         const { page, state } = createMockPage();
-        const manager = createMockManager(page);
+        const { manager } = createMockManager(page);
         const browserId = await manager.createBrowser('u1', {});
         const pageId = await manager.createPage(browserId);
 
@@ -129,7 +212,7 @@ describe('BrowserManager action metadata and snapshot diff', () => {
 
     it('fillFields returns metadata and throws FillBatchError with partial progress on failure', async () => {
         const { page } = createMockPage();
-        const manager = createMockManager(page);
+        const { manager } = createMockManager(page);
         const browserId = await manager.createBrowser('u1', {});
         const pageId = await manager.createPage(browserId);
 
@@ -157,7 +240,7 @@ describe('BrowserManager action metadata and snapshot diff', () => {
     it('preserves driver-reported navigation on click even when URL is unchanged', async () => {
         const { page, state } = createMockPage();
         state.clickNavigated = true;
-        const manager = createMockManager(page);
+        const { manager } = createMockManager(page);
         const browserId = await manager.createBrowser('u1', {});
         const pageId = await manager.createPage(browserId);
 
@@ -168,7 +251,7 @@ describe('BrowserManager action metadata and snapshot diff', () => {
 
     it('waitPage returns elapsedMs, metadata, optional snapshot, and propagates WaitTimeoutError', async () => {
         const { page, state } = createMockPage();
-        const manager = createMockManager(page);
+        const { manager } = createMockManager(page);
         const browserId = await manager.createBrowser('u1', {});
         const pageId = await manager.createPage(browserId);
 
@@ -230,7 +313,7 @@ describe('BrowserManager action metadata and snapshot diff', () => {
 
     it('assigns sequential browser IDs (1, 2, 3, ...) and advances past custom numeric IDs', async () => {
         const { page } = createMockPage();
-        const manager = createMockManager(page);
+        const { manager } = createMockManager(page);
 
         const b1 = await manager.createBrowser('system', {}, '1');
         const b2 = await manager.createBrowser('u1', {});
@@ -243,7 +326,7 @@ describe('BrowserManager action metadata and snapshot diff', () => {
 
     it('generates short unique 6-character alphanumeric page IDs', async () => {
         const { page } = createMockPage();
-        const manager = createMockManager(page);
+        const { manager } = createMockManager(page);
         const b1 = await manager.createBrowser('u1', {});
         const b2 = await manager.createBrowser('u2', {});
 
@@ -254,5 +337,122 @@ describe('BrowserManager action metadata and snapshot diff', () => {
             ids.add(pageId);
         }
         expect(ids.size).toBe(20);
+    });
+
+    it('supports element screenshots, captcha detection, coordinate clicks, and human handoff', async () => {
+        const { page, state } = createMockPage();
+        state.captcha = {
+            kind: 'recaptcha-challenge',
+            box: { x: 100, y: 120, width: 400, height: 580 },
+            src: 'https://www.google.com/recaptcha/api2/bframe',
+            title: 'recaptcha challenge',
+        };
+        const { manager } = createMockManager(page);
+        const browserId = await manager.createBrowser('u1', {});
+        const pageId = await manager.createPage(browserId);
+
+        const elShot = await manager.screenshotPage(browserId, pageId, { ref: 'e1', padding: 4 });
+        expect(elShot).toEqual({
+            path: '/tmp/s.png',
+            clip: { x: 20, y: 30, width: 100, height: 40 },
+        });
+        expect(state.lastScreenshotOpts).toEqual({ ref: 'e1', padding: 4 });
+
+        const capShot = await manager.captchaScreenshot(browserId, pageId, 8);
+        expect(capShot).toMatchObject({
+            detected: true,
+            path: '/tmp/s.png',
+            clip: { x: 100, y: 120, width: 400, height: 580 },
+        });
+
+        const ptClick = await manager.clickPoint(browserId, pageId, 220, 310, { snapshot: 'compact' });
+        expect(ptClick).toMatchObject({
+            clicked: true,
+            x: 220,
+            y: 310,
+            url: 'https://example.com',
+            snapshotMode: 'compact',
+        });
+
+        const handoffPromise = manager.requestHandoff(
+            browserId,
+            pageId,
+            { reason: 'captcha', captcha: true },
+            { snapshot: 'diff' },
+        );
+        // Yield once so requestHandoff reaches handoffs.request()
+        await new Promise((r) => setTimeout(r, 10));
+        expect(manager.listPages(browserId)[0]?.needsHuman).toBe(true);
+
+        state.snapshot = '[ref=e1] button "Verified"\n[ref=e2] textbox "Name"\n[ref=e3] link "A"\n[ref=e4] link "B"';
+        expect(manager.handoffs.resolve(browserId, pageId, 'resolved', 'Solved')).toBe(true);
+
+        const handoffRes = await handoffPromise;
+        expect(handoffRes).toMatchObject({
+            outcome: 'resolved',
+            note: 'Solved',
+            screenshotPath: '/tmp/s.png',
+            snapshotMode: 'diff',
+        });
+        expect(handoffRes?.snapshot).toContain('+ [ref=e1] button "Verified"');
+        expect(manager.listPages(browserId)[0]?.needsHuman).toBe(false);
+    });
+
+    it('supports press, select, upload, hover, back, forward, eval, dialog policy, and popup tracking', async () => {
+        const { page, state } = createMockPage();
+        const { page: popupPage } = createMockPage({
+            url: 'https://accounts.example.com/oauth',
+            title: 'OAuth',
+            snapshot: '[ref=e1] button "Allow"',
+        });
+        const { manager, emitPopup } = createMockManager(page);
+        const browserId = await manager.createBrowser('u1', {});
+        const pageId = await manager.createPage(browserId);
+
+        state.onClickExtra = () => emitPopup(popupPage);
+        const clickRes = await manager.clickButton(browserId, pageId, 'e3', { button: 'left', clickCount: 1 });
+        expect(clickRes?.openedPageIds).toHaveLength(1);
+        const popupId = clickRes!.openedPageIds![0]!;
+        expect(manager.hasPage(browserId, popupId)).toBe(true);
+
+        expect(manager.setDialogPolicy(browserId, pageId, { action: 'accept', promptText: 'ok' })).toBe(true);
+        expect(state.dialogPolicy).toEqual({ action: 'accept', promptText: 'ok' });
+        state.dialogs.push({
+            type: 'confirm',
+            message: 'Proceed?',
+            action: 'accepted',
+            timestamp: 1234,
+        });
+
+        const pressRes = await manager.pressKey(browserId, pageId, 'Enter', { snapshot: 'compact' });
+        expect(pressRes).toMatchObject({ pressed: true, key: 'Enter', snapshotMode: 'compact' });
+        expect(pressRes?.dialogs).toEqual([
+            { type: 'confirm', message: 'Proceed?', action: 'accepted', timestamp: 1234 },
+        ]);
+        // Consumed on previous action
+        const selectRes = await manager.selectOption(browserId, pageId, 'e2', ['opt1']);
+        expect(selectRes).toMatchObject({ selected: true, ref: 'e2', values: ['opt1'] });
+        expect(selectRes?.dialogs).toBeUndefined();
+
+        const uploadRes = await manager.uploadFiles(browserId, pageId, 'e2', ['/tmp/a.txt']);
+        expect(uploadRes).toMatchObject({ uploaded: true, ref: 'e2', files: ['/tmp/a.txt'] });
+
+        const hoverRes = await manager.hoverElement(browserId, pageId, 'e1');
+        expect(hoverRes).toMatchObject({ hovered: true, ref: 'e1', x: 70, y: 50 });
+
+        const backRes = await manager.goBack(browserId, pageId);
+        expect(backRes).toMatchObject({ wentBack: true, navigated: true, url: 'https://example.com/prev' });
+
+        const fwdRes = await manager.goForward(browserId, pageId);
+        expect(fwdRes).toMatchObject({ wentForward: true, navigated: true, url: 'https://example.com/next' });
+
+        const evalRes = await manager.evaluatePage(browserId, pageId, '1 + 1');
+        expect(evalRes).toEqual({ result: 'eval:1 + 1' });
+
+        await manager.fillForm(browserId, pageId, 'e2', 'hello', { append: true, submit: true });
+        expect(state.lastFillOpts).toEqual({ append: true, submit: true });
+
+        await manager.scrollPage(browserId, pageId, 0, 200, { ref: 'e1' });
+        expect(state.lastScrollOpts).toEqual({ ref: 'e1' });
     });
 });

@@ -103,8 +103,10 @@ export async function WsRouteV1(fastify: FastifyInstance, { browserManager, allo
         let cast: FrameStream | undefined
         let unsubscribeFrames: (() => void) | undefined
         let unsubscribeCursor: (() => void) | undefined
+        let unsubscribeHandoff: (() => void) | undefined
 
         socket.on('close', () => {
+            unsubscribeHandoff?.()
             unsubscribeCursor?.()
             unsubscribeFrames?.()
             void cast?.stop().catch(() => { })
@@ -145,6 +147,9 @@ export async function WsRouteV1(fastify: FastifyInstance, { browserManager, allo
         unsubscribeFrames = cast.onFrame(sendFrame)
         unsubscribeCursor = browserManager.onAgentCursor(browserId, pageId, (event) => {
             sendJson({ type: 'agent-cursor', ...event })
+        })
+        unsubscribeHandoff = browserManager.onHandoff(browserId, pageId, (handoff) => {
+            sendJson({ type: 'handoff', handoff })
         })
         const initialFrame = cast.getFrame()
         if (initialFrame) sendFrame(initialFrame)

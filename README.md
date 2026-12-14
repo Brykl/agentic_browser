@@ -34,20 +34,13 @@ That's it:
 - `pnpm install` installs Node dependencies. To use the `puppeteer` engine with its managed browser, run `pnpm exec puppeteer browsers install chrome` once.
 - `pnpm run install:plugin` runs [scripts/install-plugin.ps1](scripts/install-plugin.ps1), which builds the API (`dist/`) and UI (`ui/dist/`), copies `plugin.json`, `assets/`, `bin/ab.exe`, `rules/`, `skills/`, `dist/`, and `ui/dist/` into `%USERPROFILE%\.gemini\config\plugins\agent-browser-plugin\`, links `node_modules` via a directory junction (so keep the cloned `agentic_browser` folder on disk), and adds `<TargetDir>\bin` to the Windows User `PATH` (idempotently) as well as the current PowerShell session so `ab` (`ab.exe`) can be run from any directory.
 
-### Verify in Antigravity
+### Install into OpenAI Codex
 
 ```powershell
-agy plugin validate "$env:USERPROFILE\.gemini\config\plugins\agent-browser-plugin" --strict
-agy plugin list
+pnpm run install:plugin:codex
 ```
 
-Discovered plugins are enabled by default. If it shows as disabled, enable it via CLI (`agy plugin enable agent-browser-plugin`) or in the Antigravity UI (**Customizations > Plugins > Browser for agent**).
-
-Once enabled, the `agentic-browser` skill and `rules/AGENTS.md` are active automatically. You can ask the AI:
-- *"Start the virtual browser UI & API and open https://example.com"*
-- *"Take an accessibility snapshot of the active virtual browser page"*
-
----
+Stages the plugin in `%USERPROFILE%\.codex\local-marketplace`, registers it as the `agentic-browser-local` marketplace, and installs `agent-browser-plugin@agentic-browser-local` via `codex plugin add`. Restart Codex afterwards. Re-run it to update.
 
 ## Use installed Google Chrome on Windows
 
@@ -66,6 +59,19 @@ From source, run `pnpm install` and `pnpm run build` first. `New-AgentChromeProf
 
 The Chrome server uses `http://127.0.0.1:3778` and opens a visible window with the persistent profile at `%LOCALAPPDATA%\AgenticBrowser\Chrome\agent`. It accepts one Chrome session and launches it over a private DevTools pipe, so Chrome does not ask you to approve attachment to your existing browser. You can set site permissions in the dedicated profile. Use `ab pages` or connect to the server's MCP endpoint at `/api/v1/mcp`. The profile boundary applies to the plugin's browser session. An agent with shell access runs with the permissions of its Windows account.
 
+## Verify in Antigravity
+
+```powershell
+agy plugin validate "$env:USERPROFILE\.gemini\config\plugins\agent-browser-plugin" --strict
+agy plugin list
+```
+
+Discovered plugins are enabled by default. If it shows as disabled, enable it via CLI (`agy plugin enable agent-browser-plugin`) or in the Antigravity UI (**Customizations > Plugins > Browser for agent**).
+
+Once enabled, the `agentic-browser` skill and `rules/AGENTS.md` are active automatically. You can ask the AI:
+- *"Start the virtual browser UI & API and open https://example.com"*
+- *"Take an accessibility snapshot of the active virtual browser page"*
+
 ---
 
 ## Local Testing & Development
@@ -81,6 +87,10 @@ ab pages fill -f e8="user@example.com" -f e9="secret" --diff
 ab pages click --ref e10 --snapshot
 ab pages wait --url "/dashboard" --text "Welcome" --timeout 15s --diff
 ab pages screenshot
+ab pages screenshot --ref e10 --padding 8
+ab pages captcha
+ab pages handoff --captcha --reason "captcha" --diff
+ab pages click --at 420,380 --diff
 ```
 
 ### Updating after code changes

@@ -7,6 +7,7 @@ interface WaitPageBody {
     browserId: string
     url?: string
     text?: string
+    textGone?: string
     load?: PageLoadState
     timeout?: number
     snapshot?: SnapshotMode
@@ -25,6 +26,7 @@ export function WaitPage(path: string, fastify: FastifyInstance, { browserManage
                     browserId: { type: 'string', minLength: 1 },
                     url: { type: 'string', minLength: 1 },
                     text: { type: 'string', minLength: 1 },
+                    textGone: { type: 'string', minLength: 1 },
                     load: { type: 'string', enum: ['domcontentloaded', 'load', 'networkidle'] },
                     timeout: { type: 'integer', minimum: 100, maximum: MAX_WAIT_TIMEOUT_MS },
                     snapshot: { type: 'string', enum: ['compact', 'full', 'diff'] },
@@ -33,11 +35,11 @@ export function WaitPage(path: string, fastify: FastifyInstance, { browserManage
         },
     }, async (request, reply) => {
         const { id: pageId } = request.params
-        const { browserId, url, text, load, timeout, snapshot } = request.body
+        const { browserId, url, text, textGone, load, timeout, snapshot } = request.body
 
-        if (!url && !text && !load) {
+        if (!url && !text && !textGone && !load) {
             return reply.code(400).send({
-                error: 'At least one wait condition (url, text, or load) must be provided',
+                error: 'At least one wait condition (url, text, textGone, or load) must be provided',
             })
         }
 
@@ -45,7 +47,7 @@ export function WaitPage(path: string, fastify: FastifyInstance, { browserManage
             const result = await browserManager.waitPage(
                 browserId,
                 pageId,
-                { url, text, load, timeout },
+                { url, text, textGone, load, timeout },
                 { snapshot },
             )
 

@@ -50,6 +50,7 @@ func newWaitCmd(opts *config.Options) *cobra.Command {
 		browserID  string
 		urlPattern string
 		text       string
+		textGone   string
 		loadState  string
 		timeoutRaw string
 		snap       snapshotFlags
@@ -57,15 +58,16 @@ func newWaitCmd(opts *config.Options) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "wait [page-id]",
-		Short: "Wait for a URL, visible text, or load state on a page",
+		Short: "Wait for a URL, visible text, text disappearance, or load state on a page",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			urlPattern = strings.TrimSpace(urlPattern)
 			text = strings.TrimSpace(text)
+			textGone = strings.TrimSpace(textGone)
 			loadState = strings.TrimSpace(loadState)
 
-			if urlPattern == "" && text == "" && loadState == "" {
-				return fmt.Errorf("at least one of --url, --text, or --load must be specified")
+			if urlPattern == "" && text == "" && textGone == "" && loadState == "" {
+				return fmt.Errorf("at least one of --url, --text, --text-gone, or --load must be specified")
 			}
 			if err := validateLoadState(loadState); err != nil {
 				return err
@@ -94,6 +96,7 @@ func newWaitCmd(opts *config.Options) *cobra.Command {
 				BrowserID: resolvedBrowserID,
 				URL:       urlPattern,
 				Text:      text,
+				TextGone:  textGone,
 				Load:      loadState,
 				Timeout:   int(waitTimeout / time.Millisecond),
 				Snapshot:  snapshotMode,
@@ -117,6 +120,7 @@ func newWaitCmd(opts *config.Options) *cobra.Command {
 	cmd.Flags().StringVar(&browserID, "browser-id", "", "Browser session ID (defaults to active browser)")
 	cmd.Flags().StringVar(&urlPattern, "url", "", "Wait until page URL matches substring, glob (*), or /regex/")
 	cmd.Flags().StringVar(&text, "text", "", "Wait until visible text appears on the page")
+	cmd.Flags().StringVar(&textGone, "text-gone", "", "Wait until text disappears from the page")
 	cmd.Flags().StringVar(&loadState, "load", "", "Wait for load state: domcontentloaded, load, or networkidle")
 	cmd.Flags().StringVar(&timeoutRaw, "timeout", "10s", "Maximum wait duration (e.g. 10s, 500ms, or milliseconds like 5000)")
 	snap.bind(cmd)

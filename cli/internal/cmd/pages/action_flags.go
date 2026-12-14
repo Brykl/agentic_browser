@@ -63,6 +63,16 @@ func printActionMeta(out io.Writer, meta client.PageActionMeta) error {
 			return err
 		}
 	}
+	if len(meta.OpenedPageIDs) > 0 {
+		if _, err := fmt.Fprintf(out, "Opened pages: %s\n", strings.Join(meta.OpenedPageIDs, ", ")); err != nil {
+			return err
+		}
+	}
+	for _, d := range meta.Dialogs {
+		if _, err := fmt.Fprintf(out, "Dialog (%s, %s): %q\n", d.Type, d.Action, d.Message); err != nil {
+			return err
+		}
+	}
 	return printActionSnapshot(out, meta.Snapshot, meta.SnapshotMode)
 }
 

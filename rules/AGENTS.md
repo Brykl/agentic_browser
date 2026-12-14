@@ -1,5 +1,6 @@
 When the user asks to launch, inspect, or automate pages in the virtual / agentic browser (`agentic_browser`, `agb`, `ab.exe`, or `http://localhost:3777`), read and follow the `agentic-browser` skill (`skills/agentic-browser/SKILL.md`).
 
 - For installed Google Chrome with the dedicated Windows profile, use `scripts/Start-AgentChrome.ps1` and use its returned base URL for CLI commands and Live View. For virtual browsers, check `http://127.0.0.1:3777/api/v1/health` before starting `dist/index.js` as a background daemon (`IsDaemon: true`).
-- Use the `ab` (`ab.exe` / `agb`) CLI (added to User `PATH` by `scripts/install-plugin.ps1`) for browser/page operations (`browsers`, `pages`, `snapshot`, `screenshot`, `click`, `fill`, `scroll`) instead of raw `curl` calls to `/api/v1/...`.
+- Use the `ab` (`ab.exe` / `agb`) CLI (added to User `PATH` by `scripts/install-plugin.ps1`) for browser/page operations (`browsers`, `pages`, `snapshot`, `screenshot`, `captcha`, `handoff`, `click`, `fill`, `wait`, `scroll`) instead of raw `curl` calls to `/api/v1/...`.
 - Provide the live UI URL for the active server to the user after starting it.
+- When a page presents a CAPTCHA or human-verification prompt, do not attempt to solve it yourself: capture the widget with `ab pages captcha` (or `ab pages screenshot --ref <ref>`), share the screenshot and `http://localhost:3777` with the user, and wait for the human via `ab pages handoff --captcha --reason "captcha" --diff`.

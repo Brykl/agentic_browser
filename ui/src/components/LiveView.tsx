@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, type Ref } from "react";
-import { modifiers, type AgentCursorEvent, type SendInput, type Viewport } from "../input-protocol";
+import { modifiers, type AgentCursorEvent, type Box, type SendInput, type Viewport } from "../input-protocol";
 
 export type LiveViewHandle = {
     drawFrame: (blob: Blob) => void;
@@ -11,6 +11,8 @@ type Props = {
     ref?: Ref<LiveViewHandle>;
     /** Real page viewport reported by the server (CSS px) */
     viewport?: Viewport;
+    /** Optional viewport region highlighted during a human handoff */
+    highlightBox?: Box;
     connected: boolean;
     send: SendInput;
 };
@@ -37,19 +39,22 @@ function toButton(button: number): 0 | 1 | 2 | null {
     return button === 0 || button === 1 || button === 2 ? button : null;
 }
 
-export function LiveViewBrowser({ ref, viewport, connected, send }: Props) {
+export function LiveViewBrowser({ ref, viewport, highlightBox, connected, send }: Props) {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const cursorRef = useRef<HTMLDivElement>(null);
     const cursorIconRef = useRef<HTMLDivElement>(null);
     const rippleContainerRef = useRef<HTMLDivElement>(null);
+    const highlightRef = useRef<HTMLDivElement>(null);
 
     // Latest props for event handlers registered once (wheel, paste, resize)
     const viewportRef = useRef(viewport);
+    const highlightBoxRef = useRef(highlightBox);
     const connectedRef = useRef(connected);
     useLayoutEffect(() => {
         viewportRef.current = viewport;
+        highlightBoxRef.current = highlightBox;
         connectedRef.current = connected;
-    }, [viewport, connected]);
+    }, [viewport, highlightBox, connected]);
 
     /** Last measured size of the view area, re-sent after (re)connect */
     const sizeRef = useRef<Viewport | null>(null);
@@ -142,9 +147,30 @@ export function LiveViewBrowser({ ref, viewport, connected, send }: Props) {
         }
     }, [renderAgentCursor]);
 
+    const renderHighlightBox = useCallback(() => {
+        const el = highlightRef.current;
+        if (!el) return;
+        const box = highlightBoxRef.current;
+        if (!box) {
+            el.style.display = "none";
+            return;
+        }
+        const tl = fromPage(box.x, box.y);
+        const br = fromPage(box.x + box.width, box.y + box.height);
+        if (!tl || !br) {
+            el.style.display = "none";
+            return;
+        }
+        el.style.display = "block";
+        el.style.transform = `translate3d(${tl.x}px, ${tl.y}px, 0)`;
+        el.style.width = `${Math.max(1, br.x - tl.x)}px`;
+        el.style.height = `${Math.max(1, br.y - tl.y)}px`;
+    }, [fromPage]);
+
     useEffect(() => {
         renderAgentCursor();
-    }, [viewport, renderAgentCursor]);
+        renderHighlightBox();
+    }, [viewport, highlightBox, renderAgentCursor, renderHighlightBox]);
 
     useEffect(() => {
         return () => {
@@ -173,7 +199,10 @@ export function LiveViewBrowser({ ref, viewport, connected, send }: Props) {
                     if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
                     ctx.drawImage(bitmap, 0, 0);
                     bitmap.close();
-                    if (resized) renderAgentCursor();
+                    if (resized) {
+                        renderAgentCursor();
+                        renderHighlightBox();
+                    }
                 })
                 .catch(() => { });
         },
@@ -204,7 +233,7 @@ export function LiveViewBrowser({ ref, viewport, connected, send }: Props) {
             }
             hideAgentCursor();
         },
-    }), [hideAgentCursor, renderAgentCursor, resetHideCursorTimer, spawnRipple]);
+    }), [hideAgentCursor, renderAgentCursor, renderHighlightBox, resetHideCursorTimer, spawnRipple]);
 
     // ---- Coordinates ------------------------------------------------------------
     /** Client (UI) coordinates -> page viewport CSS px, accounting for `object-fit: contain` letterboxing */
@@ -237,6 +266,7 @@ export function LiveViewBrowser({ ref, viewport, connected, send }: Props) {
             if (size.width === 0 || size.height === 0) return;
             sizeRef.current = size;
             renderAgentCursor();
+            renderHighlightBox();
             clearTimeout(timer);
             timer = setTimeout(() => emit({ t: "resize", ...size }), RESIZE_DEBOUNCE_MS);
         });
@@ -246,7 +276,7 @@ export function LiveViewBrowser({ ref, viewport, connected, send }: Props) {
             observer.disconnect();
             clearTimeout(timer);
         };
-    }, [emit, renderAgentCursor]);
+    }, [emit, renderAgentCursor, renderHighlightBox]);
 
     // The server doesn't know our size after a (re)connect or page switch
     useEffect(() => {
@@ -433,6 +463,11 @@ export function LiveViewBrowser({ ref, viewport, connected, send }: Props) {
                     overflow: "hidden",
                 }}
             >
+                <div
+                    ref={highlightRef}
+                    className="handoff-highlight-box"
+                    style={{ display: "none" }}
+                />
                 <div ref={rippleContainerRef} style={{ position: "absolute", inset: 0 }} />
                 <div
                     ref={cursorRef}

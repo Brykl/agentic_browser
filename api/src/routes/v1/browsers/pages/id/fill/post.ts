@@ -7,6 +7,8 @@ type FillPageBody =
         browserId: string;
         ref: string;
         value: string;
+        append?: boolean;
+        submit?: boolean;
         fields?: never;
         snapshot?: SnapshotMode;
     }
@@ -15,6 +17,8 @@ type FillPageBody =
         fields: FillFieldInput[];
         ref?: never;
         value?: never;
+        append?: never;
+        submit?: never;
         snapshot?: SnapshotMode;
     };
 
@@ -31,6 +35,8 @@ export function FillPage(path: string, fastify: FastifyInstance, { browserManage
                     browserId: { type: 'string', minLength: 1 },
                     ref: { type: 'string', minLength: 1 },
                     value: { type: 'string' },
+                    append: { type: 'boolean' },
+                    submit: { type: 'boolean' },
                     snapshot: { type: 'string', enum: ['compact', 'full', 'diff'] },
                     fields: {
                         type: 'array',
@@ -43,6 +49,8 @@ export function FillPage(path: string, fastify: FastifyInstance, { browserManage
                             properties: {
                                 ref: { type: 'string', minLength: 1 },
                                 value: { type: 'string' },
+                                append: { type: 'boolean' },
+                                submit: { type: 'boolean' },
                             },
                         },
                     },
@@ -79,7 +87,11 @@ export function FillPage(path: string, fastify: FastifyInstance, { browserManage
                 })
             }
 
-            const result = await browserManager.fillForm(body.browserId, pageId, body.ref, body.value, { snapshot: body.snapshot })
+            const result = await browserManager.fillForm(body.browserId, pageId, body.ref, body.value, {
+                snapshot: body.snapshot,
+                append: body.append,
+                submit: body.submit,
+            })
 
             if (!result) {
                 return reply.code(404).send({ error: 'Page not found' })

@@ -56,6 +56,12 @@ if (Test-Path $readmeSrc) {
     Copy-Item $readmeSrc (Join-Path $TargetDir "README.md") -Force
 }
 
+# Stop stale daemon running from the plugin directory before replacing bin/ and dist/ on Windows
+$targetNorm = $TargetDir.TrimEnd('\', '/')
+Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" |
+    Where-Object { ($_.CommandLine -replace '/', '\') -like "*$targetNorm*dist\index.js*" } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+
 # Sync plugin components (assets, rules, skills), prebuilt CLI (bin), and compiled API (dist)
 foreach ($folder in @("assets", "bin", "rules", "skills", "dist")) {
     $src = Join-Path $RepoRoot $folder
@@ -123,11 +129,5 @@ $sessionEntries = if ($env:Path) {
 if (-not ($sessionEntries | Where-Object { $_.TrimEnd('\') -ieq $normalizedBin })) {
     $env:Path = ($sessionEntries + $binFullPath) -join ';'
 }
-
-# Stop stale daemon running from the plugin directory so the next launch uses the new build
-$targetNorm = $TargetDir.TrimEnd('\', '/')
-Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" |
-    Where-Object { ($_.CommandLine -replace '/', '\') -like "*$targetNorm*dist\index.js*" } |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
 Write-Host "Plugin synced to $TargetDir"

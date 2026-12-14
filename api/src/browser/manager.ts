@@ -5,18 +5,25 @@ import {
     type BrowserDriver,
     type BrowserEngine,
     type BrowserLaunchConfig,
+    type CaptchaInfo,
     type ClickOptions,
+    type DialogPolicy,
     type FillFieldInput,
     type FillFieldResult,
+    type FillOptions,
     type FrameStream,
     type InputEvent,
     type PageActionMeta,
     type PageDriver,
+    type ScreenshotOptions,
+    type ScreenshotResult,
+    type ScrollOptions,
     type WaitOptions,
     type WaitResult,
     FillBatchError,
 } from "./types.ts";
 import { computeSnapshotDiff } from "./snapshot-diff.ts";
+import { HandoffRegistry, type HandoffListener, type HandoffResult } from "./handoff.ts";
 
 const SETTLE_DELAY_MS = 120;
 const TITLE_RETRY_ATTEMPTS = 3;
@@ -60,6 +67,23 @@ export interface BrowserSummary {
     pageIds: string[];
 }
 
+export interface CaptchaScreenshot {
+    detected: boolean;
+    captcha?: CaptchaInfo;
+    path?: string;
+    clip?: ScreenshotResult['clip'];
+}
+
+export interface HandoffParams {
+    reason: string;
+    message?: string;
+    /** Highlight and screenshot the element behind this snapshot ref */
+    ref?: string;
+    /** Locate the captcha automatically and highlight/screenshot it */
+    captcha?: boolean;
+    timeoutMs?: number;
+}
+
 export interface PageInfo {
     browserId: string;
     pageId: string;
@@ -74,6 +98,7 @@ export class BrowserManager {
     private readonly browsers = new Map<string, BrowserSession>();
     private nextBrowserId = 1;
     private readonly usedPageIds = new Set<string>();
+    readonly handoffs = new HandoffRegistry();
 
     constructor(engines: BrowserEngine[], defaultEngine?: string, defaultHumanize = false) {
         if (engines.length === 0) {
@@ -137,7 +162,7 @@ export class BrowserManager {
         const browserId = this.allocateBrowserId(customBrowserId);
         const browser = await engine.launch({ ...config, humanize });
 
-        this.browsers.set(browserId, {
+        const session: BrowserSession = {
             browser,
             engine: engineName,
             pages: new Map<string, PageDriver>(),
@@ -145,10 +170,19 @@ export class BrowserManager {
             ownerId,
             lastUsed: Date.now(),
             humanize,
+        };
+        this.browsers.set(browserId, session);
+
+        browser.onPageCreated?.((page) => {
+            this.registerPage(browserId, session, page);
         });
 
         browser.onDisconnected(() => {
+            const current = this.browsers.get(browserId);
             this.browsers.delete(browserId);
+            for (const pageId of current?.pages.keys() ?? []) {
+                this.handoffs.close(browserId, pageId);
+            }
         });
 
         return browserId;
@@ -158,6 +192,24 @@ export class BrowserManager {
         return [...this.engines.keys()];
     }
 
+    private registerPage(
+        browserId: string,
+        session: BrowserSession,
+        page: PageDriver,
+        customPageId?: string,
+    ): string {
+        const pageId = this.allocatePageId(customPageId);
+        session.pages.set(pageId, page);
+        session.lastUsed = Date.now();
+
+        page.onClose(() => {
+            this.handoffs.close(browserId, pageId);
+            session.pages.delete(pageId);
+            session.lastSnapshots.delete(pageId);
+        });
+
+        return pageId;
+    }
 
     async createPage(
         browserId: string,
@@ -167,16 +219,8 @@ export class BrowserManager {
         const session = this.browsers.get(browserId);
         if (!session) throw new Error(`Browser ${browserId} not found`);
 
-        const pageId = this.allocatePageId(customPageId);
         const page = await session.browser.newPage(params?.viewport);
-
-        session.pages.set(pageId, page);
-        session.lastUsed = Date.now();
-
-        page.onClose(() => {
-            session.pages.delete(pageId);
-            session.lastSnapshots.delete(pageId);
-        });
+        const pageId = this.registerPage(browserId, session, page, customPageId);
 
         if (params?.url) {
             try {
@@ -204,6 +248,10 @@ export class BrowserManager {
         return this.browsers.has(browserId);
     }
 
+    hasPage(browserId: string, pageId: string): boolean {
+        return this.browsers.get(browserId)?.pages.has(pageId) ?? false;
+    }
+
     listBrowsers(): BrowserSummary[] {
         return Array.from(this.browsers.entries(), ([id, session]) => ({
             id,
@@ -215,12 +263,13 @@ export class BrowserManager {
         }));
     }
 
-    listPages(browserId: string): Array<{ pageId: string; url: string }> {
+    listPages(browserId: string): Array<{ pageId: string; url: string; needsHuman: boolean }> {
         const session = this.browsers.get(browserId);
         if (!session) return [];
         return Array.from(session.pages.entries(), ([pageId, page]) => ({
             pageId,
             url: page.url(),
+            needsHuman: this.handoffs.has(browserId, pageId),
         }));
     }
 
@@ -253,20 +302,27 @@ export class BrowserManager {
         const url = page.url();
         const title = await this.safeTitle(page);
         const navigated = driverNavigated || prevUrl !== url;
+        const dialogs = page.consumeDialogs();
+        const baseMeta: PageActionMeta = {
+            url,
+            title,
+            navigated,
+            ...(dialogs.length > 0 ? { dialogs } : {}),
+        };
 
         if (!opts?.snapshot) {
-            return { url, title, navigated };
+            return baseMeta;
         }
 
         if (opts.snapshot === 'full') {
             const snapshot = await page.fullSnapshot();
-            return { url, title, navigated, snapshot, snapshotMode: 'full' };
+            return { ...baseMeta, snapshot, snapshotMode: 'full' };
         }
 
         if (opts.snapshot === 'compact') {
             const snapshot = await page.snapshot();
             session.lastSnapshots.set(pageId, snapshot);
-            return { url, title, navigated, snapshot, snapshotMode: 'compact' };
+            return { ...baseMeta, snapshot, snapshotMode: 'compact' };
         }
 
         // snapshot === 'diff'
@@ -275,11 +331,11 @@ export class BrowserManager {
         session.lastSnapshots.set(pageId, current);
 
         if (navigated || previous === undefined) {
-            return { url, title, navigated, snapshot: current, snapshotMode: 'compact' };
+            return { ...baseMeta, snapshot: current, snapshotMode: 'compact' };
         }
 
         const diff = computeSnapshotDiff(previous, current);
-        return { url, title, navigated, snapshot: diff.text, snapshotMode: diff.mode };
+        return { ...baseMeta, snapshot: diff.text, snapshotMode: diff.mode };
     }
 
     async getPageActionMeta(
@@ -342,10 +398,99 @@ export class BrowserManager {
         return await page.fullSnapshot();
     }
 
-    async screenshotPage(browserId: string, pageId: string): Promise<string | undefined> {
+    async screenshotPage(
+        browserId: string,
+        pageId: string,
+        opts?: ScreenshotOptions,
+    ): Promise<ScreenshotResult | undefined> {
         const page = this.getPageDriver(browserId, pageId);
         if (!page) return undefined;
-        return await page.screenshot();
+        return await page.screenshot(opts);
+    }
+
+    /** Finds a visible captcha and screenshots just that region. */
+    async captchaScreenshot(
+        browserId: string,
+        pageId: string,
+        padding = 0,
+    ): Promise<CaptchaScreenshot | undefined> {
+        const page = this.getPageDriver(browserId, pageId);
+        if (!page) return undefined;
+        const captcha = await page.findCaptcha();
+        if (!captcha) return { detected: false };
+        const shot = await page.screenshot({ clip: captcha.box, padding });
+        return { detected: true, captcha, path: shot.path, clip: shot.clip };
+    }
+
+    async clickPoint(
+        browserId: string,
+        pageId: string,
+        x: number,
+        y: number,
+        opts?: ActionOptions,
+    ) {
+        const session = this.browsers.get(browserId);
+        const page = session?.pages.get(pageId);
+        if (!session || !page) return undefined;
+        session.lastUsed = Date.now();
+        const prevUrl = page.url();
+        const pageIdsBefore = new Set(session.pages.keys());
+        const result = await page.clickAt(x, y);
+        const meta = await this.collectActionMeta(session, pageId, page, prevUrl, opts, true);
+        const openedPageIds = [...session.pages.keys()].filter((id) => !pageIdsBefore.has(id));
+        return {
+            clicked: true as const,
+            ...result,
+            ...meta,
+            ...(openedPageIds.length > 0 ? { openedPageIds } : {}),
+        };
+    }
+
+    /**
+     * Pauses the agent until a human finishes a step in the live UI.
+     * Resolves `undefined` if the page doesn't exist.
+     */
+    async requestHandoff(
+        browserId: string,
+        pageId: string,
+        params: HandoffParams,
+        actionOpts?: ActionOptions,
+        signal?: AbortSignal,
+    ): Promise<(HandoffResult & { screenshotPath?: string } & Partial<PageActionMeta>) | undefined> {
+        const session = this.browsers.get(browserId);
+        const page = session?.pages.get(pageId);
+        if (!session || !page) return undefined;
+        session.lastUsed = Date.now();
+
+        let box: CaptchaInfo['box'] | undefined;
+        if (params.ref) {
+            box = await page.elementBox(params.ref);
+        } else if (params.captcha) {
+            box = (await page.findCaptcha())?.box;
+        }
+        const shot = await page.screenshot(box ? { clip: box, padding: 8 } : undefined);
+
+        const prevUrl = page.url();
+        const result = await this.handoffs.request({
+            browserId,
+            pageId,
+            reason: params.reason,
+            ...(params.message ? { message: params.message } : {}),
+            ...(box ? { box } : {}),
+            screenshotPath: shot.path,
+            ...(params.timeoutMs !== undefined ? { timeoutMs: params.timeoutMs } : {}),
+        }, signal);
+
+        const base = { ...result, screenshotPath: shot.path };
+        if (result.outcome === 'closed' || result.outcome === 'aborted' || !session.pages.has(pageId)) {
+            return base;
+        }
+        const meta = await this.collectActionMeta(session, pageId, page, prevUrl, actionOpts, false);
+        return { ...base, ...meta };
+    }
+
+    onHandoff(browserId: string, pageId: string, cb: HandoffListener): () => void {
+        return this.handoffs.subscribe(browserId, pageId, cb);
     }
 
     async clickButton(browserId: string, pageId: string, ref: string, opts?: ActionOptions & ClickOptions) {
@@ -354,6 +499,7 @@ export class BrowserManager {
         if (!session || !page) return undefined;
         session.lastUsed = Date.now();
         const prevUrl = page.url();
+        const pageIdsBefore = new Set(session.pages.keys());
         const result = await page.click(ref, opts);
         const meta = await this.collectActionMeta(
             session,
@@ -364,7 +510,12 @@ export class BrowserManager {
             false,
             Boolean(result.navigated),
         );
-        return { ...result, ...meta };
+        const openedPageIds = [...session.pages.keys()].filter((id) => !pageIdsBefore.has(id));
+        return {
+            ...result,
+            ...meta,
+            ...(openedPageIds.length > 0 ? { openedPageIds } : {}),
+        };
     }
 
     async waitPage(
@@ -383,13 +534,19 @@ export class BrowserManager {
         return { ...result, ...meta };
     }
 
-    async fillForm(browserId: string, pageId: string, ref: string, value: string, opts?: ActionOptions) {
+    async fillForm(
+        browserId: string,
+        pageId: string,
+        ref: string,
+        value: string,
+        opts?: ActionOptions & FillOptions,
+    ) {
         const session = this.browsers.get(browserId);
         const page = session?.pages.get(pageId);
         if (!session || !page) return undefined;
         session.lastUsed = Date.now();
         const prevUrl = page.url();
-        const result = await page.fill(ref, value);
+        const result = await page.fill(ref, value, { append: opts?.append, submit: opts?.submit });
         const meta = await this.collectActionMeta(session, pageId, page, prevUrl, opts, true);
         return { ...result, ...meta };
     }
@@ -408,9 +565,9 @@ export class BrowserManager {
 
         const completed: FillFieldResult[] = [];
 
-        for (const { ref, value } of fields) {
+        for (const { ref, value, append, submit } of fields) {
             try {
-                const res = await page.fill(ref, value);
+                const res = await page.fill(ref, value, { append, submit });
                 completed.push(res);
             } catch (err) {
                 const message = err instanceof Error ? err.message : 'Fill failed';
@@ -421,19 +578,105 @@ export class BrowserManager {
         const meta = await this.collectActionMeta(session, pageId, page, prevUrl, opts, true);
         return { results: completed, ...meta };
     }
+
+    async pressKey(browserId: string, pageId: string, key: string, opts?: ActionOptions) {
+        const session = this.browsers.get(browserId);
+        const page = session?.pages.get(pageId);
+        if (!session || !page) return undefined;
+        session.lastUsed = Date.now();
+        const prevUrl = page.url();
+        const result = await page.press(key);
+        const meta = await this.collectActionMeta(session, pageId, page, prevUrl, opts, true);
+        return { ...result, ...meta };
+    }
+
+    async selectOption(browserId: string, pageId: string, ref: string, values: string[], opts?: ActionOptions) {
+        const session = this.browsers.get(browserId);
+        const page = session?.pages.get(pageId);
+        if (!session || !page) return undefined;
+        session.lastUsed = Date.now();
+        const prevUrl = page.url();
+        const result = await page.select(ref, values);
+        const meta = await this.collectActionMeta(session, pageId, page, prevUrl, opts, true);
+        return { ...result, ...meta };
+    }
+
+    async uploadFiles(browserId: string, pageId: string, ref: string, files: string[], opts?: ActionOptions) {
+        const session = this.browsers.get(browserId);
+        const page = session?.pages.get(pageId);
+        if (!session || !page) return undefined;
+        session.lastUsed = Date.now();
+        const prevUrl = page.url();
+        const result = await page.upload(ref, files);
+        const meta = await this.collectActionMeta(session, pageId, page, prevUrl, opts, true);
+        return { ...result, ...meta };
+    }
+
+    async hoverElement(browserId: string, pageId: string, ref: string, opts?: ActionOptions) {
+        const session = this.browsers.get(browserId);
+        const page = session?.pages.get(pageId);
+        if (!session || !page) return undefined;
+        session.lastUsed = Date.now();
+        const prevUrl = page.url();
+        const result = await page.hover(ref);
+        const meta = await this.collectActionMeta(session, pageId, page, prevUrl, opts, true);
+        return { ...result, ...meta };
+    }
+
+    async goBack(browserId: string, pageId: string, opts?: ActionOptions) {
+        const session = this.browsers.get(browserId);
+        const page = session?.pages.get(pageId);
+        if (!session || !page) return undefined;
+        session.lastUsed = Date.now();
+        const prevUrl = page.url();
+        const wentBack = await page.goBack();
+        const meta = await this.collectActionMeta(session, pageId, page, prevUrl, opts, false, wentBack);
+        return { wentBack, ...meta };
+    }
+
+    async goForward(browserId: string, pageId: string, opts?: ActionOptions) {
+        const session = this.browsers.get(browserId);
+        const page = session?.pages.get(pageId);
+        if (!session || !page) return undefined;
+        session.lastUsed = Date.now();
+        const prevUrl = page.url();
+        const wentForward = await page.goForward();
+        const meta = await this.collectActionMeta(session, pageId, page, prevUrl, opts, false, wentForward);
+        return { wentForward, ...meta };
+    }
+
+    async evaluatePage(browserId: string, pageId: string, expression: string) {
+        const page = this.getPageDriver(browserId, pageId);
+        if (!page) return undefined;
+        return await page.evaluate(expression);
+    }
+
+    setDialogPolicy(browserId: string, pageId: string, policy: DialogPolicy): boolean {
+        const page = this.getPageDriver(browserId, pageId);
+        if (!page) return false;
+        page.setDialogPolicy(policy);
+        return true;
+    }
+
     async availableXYscroll(browserId: string, pageId: string) {
         const page = this.getPageDriver(browserId, pageId);
         if (!page) return undefined;
         return await page.getScroll();
     }
 
-    async scrollPage(browserId: string, pageId: string, left: number, top: number, opts?: ActionOptions) {
+    async scrollPage(
+        browserId: string,
+        pageId: string,
+        left: number,
+        top: number,
+        opts?: ActionOptions & ScrollOptions,
+    ) {
         const session = this.browsers.get(browserId);
         const page = session?.pages.get(pageId);
         if (!session || !page) return undefined;
         session.lastUsed = Date.now();
         const prevUrl = page.url();
-        const result = await page.scrollBy(left, top);
+        const result = await page.scrollBy(left, top, opts?.ref ? { ref: opts.ref } : undefined);
         const meta = await this.collectActionMeta(session, pageId, page, prevUrl, opts, true);
         return { ...result, ...meta };
     }
@@ -477,6 +720,9 @@ export class BrowserManager {
         const session = this.browsers.get(browserId);
         if (!session) return false;
         this.browsers.delete(browserId);
+        for (const pageId of session.pages.keys()) {
+            this.handoffs.close(browserId, pageId);
+        }
         await session.browser.close();
         return true;
     }

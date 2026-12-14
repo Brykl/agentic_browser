@@ -1,18 +1,40 @@
 import { randomInt } from 'node:crypto';
-import type { CDPSession, Frame, HTTPRequest, Page } from 'puppeteer-core';
+import type { CDPSession, Frame, HTTPRequest, KeyInput, Page, PuppeteerLifeCycleEvent } from 'puppeteer-core';
 import type { Protocol } from 'puppeteer-core';
 import type {
     AgentCursorEvent,
     AgentCursorListener,
+    Box,
+    CaptchaInfo,
     ClickOptions,
     ClickResult,
+    DialogInfo,
+    DialogPolicy,
+    EvalResult,
+    FillOptions,
     FrameListener,
     FrameStream,
+    GotoOptions,
+    HoverResult,
     InputEvent,
     PageDriver,
+    PressResult,
+    ScreenshotOptions,
+    ScreenshotResult,
+    ScrollOptions,
+    SelectResult,
+    UploadResult,
     WaitOptions,
     WaitResult,
 } from '../../types.ts';
+import {
+    clampClip,
+    collectFrameCandidates,
+    isInViewport,
+    pickCaptcha,
+    scrollFrameIntoView,
+} from '../../captcha.ts';
+import { humanPath, rand, sleep } from '../../human.ts';
 import {
     IGNORED_KEYS,
     MOD_CTRL,
@@ -48,6 +70,10 @@ export class PuppeteerPageDriver implements PageDriver {
     private heldButtons = 0;
     /** Last mouse position sent by the UI, used to release held buttons */
     private lastMouse = { x: 0, y: 0 };
+    /** Last point the agent clicked via `clickAt`, start of the next humanized path */
+    private lastAgentPoint: { x: number; y: number } | null = null;
+    private dialogPolicy: DialogPolicy = { action: 'dismiss' };
+    private recentDialogs: DialogInfo[] = [];
 
     constructor(page: Page, humanize = false) {
         this.page = page;
@@ -56,6 +82,25 @@ export class PuppeteerPageDriver implements PageDriver {
             if (frame === this.page.mainFrame()) {
                 this.refMap.clear();
             }
+        });
+        this.page.on('dialog', (dialog) => {
+            const policy = this.dialogPolicy;
+            const defaultVal = dialog.defaultValue();
+            const info: DialogInfo = {
+                type: dialog.type(),
+                message: dialog.message(),
+                ...(defaultVal ? { defaultValue: defaultVal } : {}),
+                action: policy.action === 'accept' ? 'accepted' : 'dismissed',
+                timestamp: Date.now(),
+            };
+            this.recentDialogs.push(info);
+            if (this.recentDialogs.length > 20) {
+                this.recentDialogs.shift();
+            }
+            const op = policy.action === 'accept'
+                ? dialog.accept(policy.promptText)
+                : dialog.dismiss();
+            void op.catch(() => { });
         });
     }
 
@@ -67,13 +112,32 @@ export class PuppeteerPageDriver implements PageDriver {
         return await this.page.title();
     }
 
-    async goto(url: string): Promise<void> {
+    private mapWaitUntil(waitUntil?: GotoOptions['waitUntil']): PuppeteerLifeCycleEvent {
+        if (waitUntil === 'networkidle') return 'networkidle2';
+        if (waitUntil === 'load') return 'load';
+        return 'domcontentloaded';
+    }
+
+    async goto(url: string, options?: GotoOptions): Promise<void> {
         await this.page.bringToFront().catch(() => { });
-        await this.page.goto(url);
+        await this.page.goto(url, {
+            waitUntil: this.mapWaitUntil(options?.waitUntil),
+            ...(options?.timeout !== undefined ? { timeout: options.timeout } : {}),
+        });
+    }
+
+    async goBack(): Promise<boolean> {
+        const res = await this.page.goBack({ waitUntil: 'domcontentloaded' });
+        return res !== null;
+    }
+
+    async goForward(): Promise<boolean> {
+        const res = await this.page.goForward({ waitUntil: 'domcontentloaded' });
+        return res !== null;
     }
 
     async reload(): Promise<void> {
-        await this.page.reload();
+        await this.page.reload({ waitUntil: 'domcontentloaded' });
     }
 
     async close(): Promise<void> {
@@ -184,13 +248,31 @@ export class PuppeteerPageDriver implements PageDriver {
                     .catch(() => false);
             }
 
-            this.emitAgentCursor({ kind: 'move', x: cx, y: cy });
+            const button = options?.button ?? 'left';
+            const clickCount = options?.clickCount ?? 1;
+            if (this.humanize) {
+                const vp = await this.viewportMetrics();
+                const from = this.lastAgentPoint ?? { x: rand(0, vp.width), y: rand(0, vp.height) };
+                for (const p of humanPath(from, { x, y })) {
+                    if (p.dt) await sleep(p.dt);
+                    await this.page.mouse.move(p.x, p.y);
+                    this.emitAgentCursor({ kind: 'move', x: p.x, y: p.y });
+                }
+                await sleep(rand(40, 160));
+            } else {
+                this.emitAgentCursor({ kind: 'move', x: cx, y: cy });
+            }
             this.emitAgentCursor({ kind: 'down', x: cx, y: cy });
             try {
-                await this.page.mouse.click(x, y);
+                await this.page.mouse.click(x, y, {
+                    button,
+                    count: clickCount,
+                    ...(this.humanize ? { delay: rand(50, 130) } : {}),
+                });
             } finally {
                 this.emitAgentCursor({ kind: 'up', x: cx, y: cy });
             }
+            this.lastAgentPoint = { x, y };
 
             if (!waitForNav || this.page.isClosed()) {
                 return { clicked: true, ref, x, y, navigated: false };
@@ -248,17 +330,21 @@ export class PuppeteerPageDriver implements PageDriver {
         }, value);
     }
 
-    async fill(ref: string, value: string): Promise<{ filled: true; ref: string; value: string }> {
+    async fill(ref: string, value: string, options?: FillOptions): Promise<{ filled: true; ref: string; value: string }> {
         await this.click(ref, { waitForNavigation: false });
         await this.page.bringToFront().catch(() => { });
 
-        await this.page.keyboard.down('Control');
-        await this.page.keyboard.press('KeyA');
-        await this.page.keyboard.up('Control');
-        await this.page.keyboard.press('Backspace');
+        if (!options?.append) {
+            const selectAllMod: KeyInput = process.platform === 'darwin' ? 'Meta' : 'Control';
+            await this.page.keyboard.down(selectAllMod);
+            await this.page.keyboard.press('KeyA');
+            await this.page.keyboard.up(selectAllMod);
+            await this.page.keyboard.press('Backspace');
+        }
 
         if (value.length > 0) {
             if (await this.fillContentEditable(value)) {
+                if (options?.submit) await this.page.keyboard.press('Enter');
                 return { filled: true, ref, value };
             }
 
@@ -269,7 +355,133 @@ export class PuppeteerPageDriver implements PageDriver {
             }
         }
 
+        if (options?.submit) {
+            await this.page.keyboard.press('Enter');
+        }
+
         return { filled: true, ref, value };
+    }
+
+    async press(key: string): Promise<PressResult> {
+        await this.page.bringToFront().catch(() => { });
+        const parts = key.split('+').map((p) => p.trim()).filter(Boolean);
+        if (parts.length <= 1) {
+            await this.page.keyboard.press((parts[0] ?? key) as KeyInput);
+            return { pressed: true, key };
+        }
+
+        const normalizeMod = (part: string): KeyInput | null => {
+            const lower = part.toLowerCase();
+            if (lower === 'control' || lower === 'ctrl') return 'Control';
+            if (lower === 'controlormeta') return process.platform === 'darwin' ? 'Meta' : 'Control';
+            if (lower === 'shift') return 'Shift';
+            if (lower === 'alt' || lower === 'option') return 'Alt';
+            if (lower === 'meta' || lower === 'cmd' || lower === 'command') return 'Meta';
+            return null;
+        };
+
+        const held: KeyInput[] = [];
+        const finalKey = parts[parts.length - 1]!;
+        try {
+            for (const part of parts.slice(0, -1)) {
+                const mod = normalizeMod(part) ?? (part as KeyInput);
+                await this.page.keyboard.down(mod);
+                held.push(mod);
+            }
+            await this.page.keyboard.press(finalKey as KeyInput);
+        } finally {
+            for (const mod of held.reverse()) {
+                await this.page.keyboard.up(mod).catch(() => { });
+            }
+        }
+        return { pressed: true, key };
+    }
+
+    async select(ref: string, values: string[]): Promise<SelectResult> {
+        const backendNodeId = this.refMap.get(ref);
+        if (!backendNodeId) {
+            throw new Error(`Ref [${ref}] not found. Take a new snapshot.`);
+        }
+        const cdp = await this.page.createCDPSession();
+        try {
+            await cdp.send('DOM.scrollIntoViewIfNeeded', { backendNodeId });
+            const { object } = await cdp.send('DOM.resolveNode', { backendNodeId });
+            if (!object.objectId) {
+                throw new Error(`Element [${ref}] could not be resolved in DOM.`);
+            }
+            const { result, exceptionDetails } = await cdp.send('Runtime.callFunctionOn', {
+                objectId: object.objectId,
+                arguments: [{ value: values }],
+                returnByValue: true,
+                functionDeclaration: `function(targetValues) {
+                    if (!(this instanceof HTMLSelectElement)) {
+                        throw new Error('Target element is not a <select>');
+                    }
+                    const wanted = new Set(targetValues);
+                    const selected = [];
+                    for (const opt of Array.from(this.options)) {
+                        const label = (opt.textContent || '').trim();
+                        const match = wanted.has(opt.value) || wanted.has(label);
+                        opt.selected = match;
+                        if (match) selected.push(opt.value);
+                    }
+                    this.dispatchEvent(new Event('input', { bubbles: true }));
+                    this.dispatchEvent(new Event('change', { bubbles: true }));
+                    return selected;
+                }`,
+            });
+            if (exceptionDetails) {
+                throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+            }
+            return { selected: true, ref, values: Array.isArray(result.value) ? result.value as string[] : [] };
+        } finally {
+            await cdp.detach().catch(() => { });
+        }
+    }
+
+    async upload(ref: string, files: string[]): Promise<UploadResult> {
+        const backendNodeId = this.refMap.get(ref);
+        if (!backendNodeId) {
+            throw new Error(`Ref [${ref}] not found. Take a new snapshot.`);
+        }
+        const cdp = await this.page.createCDPSession();
+        try {
+            await cdp.send('DOM.setFileInputFiles', { backendNodeId, files });
+            return { uploaded: true, ref, files };
+        } finally {
+            await cdp.detach().catch(() => { });
+        }
+    }
+
+    async hover(ref: string): Promise<HoverResult> {
+        await this.page.bringToFront().catch(() => { });
+        const box = await this.elementBox(ref);
+        const x = Math.round(box.x + box.width / 2);
+        const y = Math.round(box.y + box.height / 2);
+        this.emitAgentCursor({ kind: 'move', x, y });
+        await this.page.mouse.move(x, y);
+        return { hovered: true, ref, x, y };
+    }
+
+    async evaluate(expression: string): Promise<EvalResult> {
+        const result = await this.page.evaluate((expr: string) => {
+            try {
+                return (0, eval)(`(${expr})`);
+            } catch {
+                return new Function(expr)();
+            }
+        }, expression);
+        return { result };
+    }
+
+    setDialogPolicy(policy: DialogPolicy): void {
+        this.dialogPolicy = policy;
+    }
+
+    consumeDialogs(): DialogInfo[] {
+        const drained = this.recentDialogs;
+        this.recentDialogs = [];
+        return drained;
     }
 
     private async waitForUrlPattern(pattern: string, deadline: number, totalTimeoutMs: number): Promise<void> {
@@ -347,6 +559,15 @@ export class PuppeteerPageDriver implements PageDriver {
                     options.text,
                 );
             }
+
+            if (options.textGone) {
+                const left = remainingMs(deadline, `text gone "${options.textGone}"`, timeout);
+                await this.page.waitForFunction(
+                    (needle: string) => !document.body?.innerText?.includes(needle),
+                    { timeout: left },
+                    options.textGone,
+                );
+            }
         } catch (err) {
             if (err instanceof WaitTimeoutError) throw err;
             if (isTimeoutError(err)) {
@@ -367,7 +588,15 @@ export class PuppeteerPageDriver implements PageDriver {
         }));
     }
 
-    async scrollBy(left: number, top: number): Promise<{ x: number; y: number }> {
+    async scrollBy(left: number, top: number, options?: ScrollOptions): Promise<{ x: number; y: number }> {
+        if (options?.ref) {
+            const box = await this.elementBox(options.ref);
+            const cx = Math.round(box.x + box.width / 2);
+            const cy = Math.round(box.y + box.height / 2);
+            await this.page.mouse.move(cx, cy);
+            await this.page.mouse.wheel({ deltaX: left, deltaY: top });
+            return await this.getScroll();
+        }
         return await this.page.evaluate((x, y) => {
             window.scrollBy(x, y);
             return { x: window.scrollX, y: window.scrollY };
@@ -577,10 +806,108 @@ export class PuppeteerPageDriver implements PageDriver {
         return size ? { width: size.width, height: size.height } : next;
     }
 
-    async screenshot(): Promise<string> {
+    private async viewportMetrics() {
+        return await this.page.evaluate(() => ({
+            width: window.innerWidth,
+            height: window.innerHeight,
+            pageLeft: window.visualViewport?.pageLeft ?? window.scrollX,
+            pageTop: window.visualViewport?.pageTop ?? window.scrollY,
+            dpr: window.devicePixelRatio || 1,
+        }));
+    }
+
+    async elementBox(ref: string): Promise<Box> {
+        const backendNodeId = this.refMap.get(ref);
+        if (!backendNodeId) {
+            throw new Error(`Ref [${ref}] not found. Take a new snapshot.`);
+        }
+        const cdp = await this.page.createCDPSession();
+        try {
+            await cdp.send('DOM.scrollIntoViewIfNeeded', { backendNodeId });
+            const { quads } = await cdp.send('DOM.getContentQuads', { backendNodeId });
+            const q = quads[0];
+            if (!q) {
+                throw new Error(`Element [${ref}] is hidden or has no layout box.`);
+            }
+            const xs = [q[0]!, q[2]!, q[4]!, q[6]!];
+            const ys = [q[1]!, q[3]!, q[5]!, q[7]!];
+            const x = Math.min(...xs);
+            const y = Math.min(...ys);
+            return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+        } finally {
+            await cdp.detach().catch(() => { });
+        }
+    }
+
+    async screenshot(options?: ScreenshotOptions): Promise<ScreenshotResult> {
         const filePath = await nextScreenshotPath();
-        await this.page.screenshot({ path: filePath, type: 'png' });
-        return filePath;
+        const region = options?.ref ? await this.elementBox(options.ref) : options?.clip;
+        if (!region) {
+            await this.page.screenshot({
+                path: filePath,
+                type: 'png',
+                ...(options?.fullPage ? { fullPage: true } : {}),
+            });
+            return { path: filePath };
+        }
+
+        const vp = await this.viewportMetrics();
+        const clip = clampClip(region, options?.padding ?? 0, vp);
+        // Puppeteer's `clip` is in document coordinates; scale keeps the PNG 1:1 with CSS px
+        await this.page.screenshot({
+            path: filePath,
+            type: 'png',
+            captureBeyondViewport: true,
+            clip: {
+                x: clip.x + vp.pageLeft,
+                y: clip.y + vp.pageTop,
+                width: clip.width,
+                height: clip.height,
+                scale: 1 / vp.dpr,
+            },
+        });
+        return { path: filePath, clip };
+    }
+
+    async clickAt(x: number, y: number): Promise<{ x: number; y: number }> {
+        await this.page.bringToFront().catch(() => { });
+        const vp = await this.viewportMetrics();
+        if (x < 0 || y < 0 || x >= vp.width || y >= vp.height) {
+            throw new Error(`Point (${x}, ${y}) is outside of the ${vp.width}x${vp.height} viewport.`);
+        }
+        const cx = Math.round(x);
+        const cy = Math.round(y);
+        if (this.humanize) {
+            const from = this.lastAgentPoint ?? { x: rand(0, vp.width), y: rand(0, vp.height) };
+            for (const p of humanPath(from, { x, y })) {
+                if (p.dt) await sleep(p.dt);
+                await this.page.mouse.move(p.x, p.y);
+                this.emitAgentCursor({ kind: 'move', x: p.x, y: p.y });
+            }
+            await sleep(rand(40, 160));
+        } else {
+            this.emitAgentCursor({ kind: 'move', x: cx, y: cy });
+        }
+        this.emitAgentCursor({ kind: 'down', x: cx, y: cy });
+        try {
+            await this.page.mouse.click(x, y, this.humanize ? { delay: rand(50, 130) } : undefined);
+        } finally {
+            this.emitAgentCursor({ kind: 'up', x: cx, y: cy });
+        }
+        this.lastAgentPoint = { x, y };
+        return { x, y };
+    }
+
+    async findCaptcha(): Promise<CaptchaInfo | null> {
+        let picked = pickCaptcha(await this.page.evaluate(collectFrameCandidates));
+        if (!picked) return null;
+        const vp = await this.viewportMetrics();
+        if (!isInViewport(picked.box, vp)) {
+            await this.page.evaluate(scrollFrameIntoView, picked.index);
+            picked = pickCaptcha(await this.page.evaluate(collectFrameCandidates)) ?? picked;
+        }
+        const { index: _index, ...info } = picked;
+        return info;
     }
 
     private emitAgentCursor(event: AgentCursorEvent): void {

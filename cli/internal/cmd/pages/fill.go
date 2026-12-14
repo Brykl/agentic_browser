@@ -53,6 +53,8 @@ func newFillCmd(opts *config.Options) *cobra.Command {
 		browserID  string
 		ref        string
 		value      string
+		appendMode bool
+		submit     bool
 		fieldSpecs []string
 		fieldsJSON string
 		snap       snapshotFlags
@@ -128,6 +130,8 @@ func newFillCmd(opts *config.Options) *cobra.Command {
 				BrowserID: resolvedBrowserID,
 				Ref:       ref,
 				Value:     value,
+				Append:    appendMode,
+				Submit:    submit,
 				Snapshot:  snapshotMode,
 			})
 			if err != nil {
@@ -148,6 +152,8 @@ func newFillCmd(opts *config.Options) *cobra.Command {
 	cmd.Flags().StringVar(&browserID, "browser-id", "", "Browser session ID (defaults to active browser)")
 	cmd.Flags().StringVar(&ref, "ref", "", "Element ref ID from snapshot (e.g. e8)")
 	cmd.Flags().StringVarP(&value, "value", "v", "", "Text value to enter into the element")
+	cmd.Flags().BoolVar(&appendMode, "append", false, "Append text without clearing the field first")
+	cmd.Flags().BoolVar(&submit, "submit", false, "Press Enter after filling the field")
 	cmd.Flags().StringArrayVarP(&fieldSpecs, "field", "f", nil, "Repeatable field assignment in ref=value format (e.g. -f e8=user@example.com -f e9=secret)")
 	cmd.Flags().StringVar(&fieldsJSON, "fields-json", "", `JSON array of fields to fill (e.g. '[{"ref":"e8","value":"hello"}]')`)
 	snap.bind(cmd)

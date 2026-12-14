@@ -2,15 +2,36 @@ import { randomInt } from "node:crypto";
 import type {
     AgentCursorEvent,
     AgentCursorListener,
+    Box,
+    CaptchaInfo,
     ClickOptions,
     ClickResult,
+    DialogInfo,
+    DialogPolicy,
+    EvalResult,
+    FillOptions,
     FrameListener,
     FrameStream,
+    GotoOptions,
+    HoverResult,
     InputEvent,
     PageDriver,
+    PressResult,
+    ScreenshotOptions,
+    ScreenshotResult,
+    ScrollOptions,
+    SelectResult,
+    UploadResult,
     WaitOptions,
     WaitResult,
 } from "../../types.ts";
+import {
+    clampClip,
+    collectFrameCandidates,
+    isInViewport,
+    pickCaptcha,
+    scrollFrameIntoView,
+} from "../../captcha.ts";
 import type { Frame, Page, Request } from "playwright-core";
 import { compactAriaSnapshot } from "./aria-snapshot.ts";
 import {
@@ -59,10 +80,30 @@ export class CamoufoxPageDriver implements PageDriver {
     private readonly heldButtons = new Set<(typeof MOUSE_BUTTONS)[number]>();
     /** Last mouse coordinates dispatched via Playwright, used to skip redundant moves */
     private lastMouse: { x: number; y: number } | null = null;
+    private dialogPolicy: DialogPolicy = { action: 'dismiss' };
+    private recentDialogs: DialogInfo[] = [];
 
     constructor(page: Page, humanize = false) {
         this.page = page;
         this.humanize = humanize;
+        this.page.on('dialog', (dialog) => {
+            const policy = this.dialogPolicy;
+            const info: DialogInfo = {
+                type: dialog.type(),
+                message: dialog.message(),
+                ...(dialog.defaultValue() ? { defaultValue: dialog.defaultValue() } : {}),
+                action: policy.action === 'accept' ? 'accepted' : 'dismissed',
+                timestamp: Date.now(),
+            };
+            this.recentDialogs.push(info);
+            if (this.recentDialogs.length > 20) {
+                this.recentDialogs.shift();
+            }
+            const op = policy.action === 'accept'
+                ? dialog.accept(policy.promptText)
+                : dialog.dismiss();
+            void op.catch(() => { });
+        });
     }
 
     url(): string {
@@ -71,13 +112,22 @@ export class CamoufoxPageDriver implements PageDriver {
     async title(): Promise<string> {
         return this.page.title()
     }
-    async goto(url: string): Promise<void> {
-        await this.page.goto(url)
-        return
+    async goto(url: string, options?: GotoOptions): Promise<void> {
+        await this.page.goto(url, {
+            waitUntil: options?.waitUntil ?? 'domcontentloaded',
+            ...(options?.timeout !== undefined ? { timeout: options.timeout } : {}),
+        });
+    }
+    async goBack(): Promise<boolean> {
+        const res = await this.page.goBack({ waitUntil: 'domcontentloaded' });
+        return res !== null;
+    }
+    async goForward(): Promise<boolean> {
+        const res = await this.page.goForward({ waitUntil: 'domcontentloaded' });
+        return res !== null;
     }
     async reload(): Promise<void> {
-        await this.page.reload()
-        return
+        await this.page.reload({ waitUntil: 'domcontentloaded' });
     }
     async close(): Promise<void> {
         this.stopCaptureLoop();
@@ -141,6 +191,8 @@ export class CamoufoxPageDriver implements PageDriver {
 
         let x: number | undefined;
         let y: number | undefined;
+        const button = options?.button ?? 'left';
+        const clickCount = options?.clickCount ?? 1;
         try {
             if (!this.humanize) {
                 await locator.scrollIntoViewIfNeeded();
@@ -152,7 +204,7 @@ export class CamoufoxPageDriver implements PageDriver {
                     this.emitAgentCursor({ kind: 'down', x, y });
                 }
                 try {
-                    await locator.click();
+                    await locator.click({ button, clickCount });
                 } finally {
                     if (x !== undefined && y !== undefined) {
                         this.emitAgentCursor({ kind: 'up', x, y });
@@ -176,13 +228,16 @@ export class CamoufoxPageDriver implements PageDriver {
                 const clickX = Math.round(target.x);
                 const clickY = Math.round(target.y);
                 await sleep(rand(40, 160));
-                this.emitAgentCursor({ kind: 'down', x: clickX, y: clickY });
-                try {
-                    await this.page.mouse.down();
-                    await sleep(rand(50, 130));
-                    await this.page.mouse.up();
-                } finally {
-                    this.emitAgentCursor({ kind: 'up', x: clickX, y: clickY });
+                for (let c = 1; c <= clickCount; c++) {
+                    this.emitAgentCursor({ kind: 'down', x: clickX, y: clickY });
+                    try {
+                        await this.page.mouse.down({ button, clickCount: c });
+                        await sleep(rand(50, 130));
+                        await this.page.mouse.up({ button, clickCount: c });
+                    } finally {
+                        this.emitAgentCursor({ kind: 'up', x: clickX, y: clickY });
+                    }
+                    if (c < clickCount) await sleep(rand(40, 90));
                 }
                 x = target.x;
                 y = target.y;
@@ -249,14 +304,17 @@ export class CamoufoxPageDriver implements PageDriver {
         }, value);
     }
 
-    async fill(ref: string, value: string): Promise<{ filled: boolean; ref: string; value: string }> {
+    async fill(ref: string, value: string, options?: FillOptions): Promise<{ filled: boolean; ref: string; value: string }> {
         await this.click(ref, { waitForNavigation: false });
 
-        await this.page.keyboard.press('ControlOrMeta+a');
-        await this.page.keyboard.press('Backspace');
+        if (!options?.append) {
+            await this.page.keyboard.press('ControlOrMeta+a');
+            await this.page.keyboard.press('Backspace');
+        }
 
         if (value.length > 0) {
             if (await this.fillContentEditable(value)) {
+                if (options?.submit) await this.page.keyboard.press('Enter');
                 return { filled: true, ref, value };
             }
 
@@ -268,12 +326,68 @@ export class CamoufoxPageDriver implements PageDriver {
                         await sleep(randomInt(15, 50));
                     }
                 }
-                return { filled: true, ref, value };
+            } else {
+                await this.page.keyboard.insertText(value);
             }
-            await this.page.keyboard.insertText(value);
-            return { filled: true, ref, value };
+        }
+        if (options?.submit) {
+            await this.page.keyboard.press('Enter');
         }
         return { filled: true, ref, value };
+    }
+
+    async press(key: string): Promise<PressResult> {
+        await this.page.bringToFront().catch(() => { });
+        await this.page.keyboard.press(key);
+        return { pressed: true, key };
+    }
+
+    async select(ref: string, values: string[]): Promise<SelectResult> {
+        const locator = this.page.locator(`aria-ref=${ref}`);
+        await locator.scrollIntoViewIfNeeded();
+        const selected = await locator.selectOption(values);
+        return { selected: true, ref, values: selected };
+    }
+
+    async upload(ref: string, files: string[]): Promise<UploadResult> {
+        const locator = this.page.locator(`aria-ref=${ref}`);
+        await locator.setInputFiles(files);
+        return { uploaded: true, ref, files };
+    }
+
+    async hover(ref: string): Promise<HoverResult> {
+        await this.page.bringToFront().catch(() => { });
+        const locator = this.page.locator(`aria-ref=${ref}`);
+        await locator.scrollIntoViewIfNeeded();
+        const box = await locator.boundingBox();
+        const x = box ? Math.round(box.x + box.width / 2) : undefined;
+        const y = box ? Math.round(box.y + box.height / 2) : undefined;
+        if (x !== undefined && y !== undefined) {
+            this.emitAgentCursor({ kind: 'move', x, y });
+        }
+        await locator.hover();
+        return { hovered: true, ref, x, y };
+    }
+
+    async evaluate(expression: string): Promise<EvalResult> {
+        const result = await this.page.evaluate((expr: string) => {
+            try {
+                return (0, eval)(`(${expr})`);
+            } catch {
+                return new Function(expr)();
+            }
+        }, expression);
+        return { result };
+    }
+
+    setDialogPolicy(policy: DialogPolicy): void {
+        this.dialogPolicy = policy;
+    }
+
+    consumeDialogs(): DialogInfo[] {
+        const drained = this.recentDialogs;
+        this.recentDialogs = [];
+        return drained;
     }
 
     async wait(options: WaitOptions): Promise<WaitResult> {
@@ -304,6 +418,13 @@ export class CamoufoxPageDriver implements PageDriver {
                     timeout: remainingMs(deadline, `text "${options.text}"`, timeout),
                 });
             }
+
+            if (options.textGone) {
+                await this.page.getByText(options.textGone).first().waitFor({
+                    state: 'hidden',
+                    timeout: remainingMs(deadline, `text gone "${options.textGone}"`, timeout),
+                });
+            }
         } catch (err) {
             if (err instanceof WaitTimeoutError) throw err;
             if (isTimeoutError(err)) {
@@ -323,7 +444,17 @@ export class CamoufoxPageDriver implements PageDriver {
             maxY: Math.max(0, document.documentElement.scrollHeight - window.innerHeight),
         }));
     }
-    async scrollBy(left: number, top: number): Promise<{ x: number; y: number }> {
+    async scrollBy(left: number, top: number, options?: ScrollOptions): Promise<{ x: number; y: number }> {
+        if (options?.ref) {
+            const box = await this.elementBox(options.ref);
+            const cx = Math.round(box.x + box.width / 2);
+            const cy = Math.round(box.y + box.height / 2);
+            await this.moveMouseIfNeeded(cx, cy);
+            await this.page.mouse.wheel(left, top);
+            return await this.page.locator(`aria-ref=${options.ref}`)
+                .evaluate((el) => ({ x: el.scrollLeft, y: el.scrollTop }))
+                .catch(() => ({ x: left, y: top }));
+        }
         return await this.page.evaluate(
             ({ x, y }) => {
                 window.scrollBy(x, y);
@@ -485,10 +616,76 @@ export class CamoufoxPageDriver implements PageDriver {
         }
     }
 
-    async screenshot(): Promise<string> {
+    private async viewportSize(): Promise<{ width: number; height: number }> {
+        return this.page.viewportSize()
+            ?? await this.page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+    }
+
+    async elementBox(ref: string): Promise<Box> {
+        const locator = this.page.locator(`aria-ref=${ref}`);
+        await locator.scrollIntoViewIfNeeded();
+        const box = await locator.boundingBox();
+        if (!box) throw new Error(`Element [${ref}] is hidden or has no layout box.`);
+        return box;
+    }
+
+    async screenshot(options?: ScreenshotOptions): Promise<ScreenshotResult> {
         const filePath = await nextScreenshotPath();
-        await this.page.screenshot({ path: filePath, type: 'png' });
-        return filePath;
+        const region = options?.ref ? await this.elementBox(options.ref) : options?.clip;
+        if (!region) {
+            await this.page.screenshot({
+                path: filePath,
+                type: 'png',
+                ...(options?.fullPage ? { fullPage: true } : {}),
+            });
+            return { path: filePath };
+        }
+        // Playwright's `clip` is in viewport coordinates
+        const clip = clampClip(region, options?.padding ?? 0, await this.viewportSize());
+        await this.page.screenshot({ path: filePath, type: 'png', clip, scale: 'css' });
+        return { path: filePath, clip };
+    }
+
+    async clickAt(x: number, y: number): Promise<{ x: number; y: number }> {
+        await this.page.bringToFront().catch(() => { });
+        const vp = await this.viewportSize();
+        if (x < 0 || y < 0 || x >= vp.width || y >= vp.height) {
+            throw new Error(`Point (${x}, ${y}) is outside of the ${vp.width}x${vp.height} viewport.`);
+        }
+        const cx = Math.round(x);
+        const cy = Math.round(y);
+        if (this.humanize) {
+            const from = this.lastMouse ?? { x: rand(0, vp.width), y: rand(0, vp.height) };
+            for (const p of humanPath(from, { x, y })) {
+                if (p.dt) await sleep(p.dt);
+                await this.moveMouseIfNeeded(p.x, p.y);
+                this.emitAgentCursor({ kind: 'move', x: p.x, y: p.y });
+            }
+            await sleep(rand(40, 160));
+        } else {
+            await this.moveMouseIfNeeded(cx, cy);
+            this.emitAgentCursor({ kind: 'move', x: cx, y: cy });
+        }
+        this.emitAgentCursor({ kind: 'down', x: cx, y: cy });
+        try {
+            await this.page.mouse.down();
+            if (this.humanize) await sleep(rand(50, 130));
+            await this.page.mouse.up();
+        } finally {
+            this.emitAgentCursor({ kind: 'up', x: cx, y: cy });
+        }
+        return { x, y };
+    }
+
+    async findCaptcha(): Promise<CaptchaInfo | null> {
+        let picked = pickCaptcha(await this.page.evaluate(collectFrameCandidates));
+        if (!picked) return null;
+        if (!isInViewport(picked.box, await this.viewportSize())) {
+            await this.page.evaluate(scrollFrameIntoView, picked.index);
+            picked = pickCaptcha(await this.page.evaluate(collectFrameCandidates)) ?? picked;
+        }
+        const { index: _index, ...info } = picked;
+        return info;
     }
 
     private async moveMouseIfNeeded(x: number, y: number): Promise<void> {
