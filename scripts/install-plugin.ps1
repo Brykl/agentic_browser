@@ -46,6 +46,11 @@ New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
 # Copy top-level plugin manifest, package metadata, and user-facing README (if present)
 Copy-Item (Join-Path $RepoRoot "plugin.json") (Join-Path $TargetDir "plugin.json") -Force
 Copy-Item (Join-Path $RepoRoot "package.json") (Join-Path $TargetDir "package.json") -Force
+$scriptsDst = Join-Path $TargetDir "scripts"
+New-Item -ItemType Directory -Path $scriptsDst -Force | Out-Null
+foreach ($scriptName in @('New-AgentChromeProfile.ps1', 'Start-AgentChrome.ps1')) {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $scriptName) -Destination $scriptsDst -Force
+}
 $readmeSrc = Join-Path $RepoRoot "README.md"
 if (Test-Path $readmeSrc) {
     Copy-Item $readmeSrc (Join-Path $TargetDir "README.md") -Force

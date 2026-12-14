@@ -3,6 +3,7 @@ import { NewWsServer } from '../../ws/server.ts'
 import { parseClientMessage, type ClientMessage } from '../../ws/client-message.ts'
 import type { BrowserManager } from '../../browser/manager.ts'
 import type { FrameStream } from '../../browser/types.ts'
+import type { IncomingHttpHeaders, IncomingMessage } from 'node:http'
 
 /** Consecutive messages of these kinds can be merged into one while still waiting in the queue. */
 function mergeMessages(prev: ClientMessage, next: ClientMessage): ClientMessage | null {
@@ -21,10 +22,14 @@ function mergeMessages(prev: ClientMessage, next: ClientMessage): ClientMessage 
 const isMergeable = (msg: ClientMessage) =>
     (msg.t === 'mouse' && msg.kind === 'move') || msg.t === 'wheel' || msg.t === 'resize'
 
-export async function WsRouteV1(fastify: FastifyInstance, { browserManager }: { browserManager: BrowserManager }) {
+export async function WsRouteV1(fastify: FastifyInstance, { browserManager, allowRequest }: {
+    browserManager: BrowserManager;
+    allowRequest?: (headers: IncomingHttpHeaders) => boolean;
+}) {
     const wss = NewWsServer({
         server: fastify.server,
         path: '/api/v1/ws',
+        verifyClient: allowRequest && (({ req }: { req: IncomingMessage }) => allowRequest(req.headers)),
     })
 
     wss.on('connection', async (socket, req) => {

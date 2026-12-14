@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto';
-import type { CDPSession, Frame, HTTPRequest, Page } from 'puppeteer';
+import type { CDPSession, Frame, HTTPRequest, Page } from 'puppeteer-core';
 import type { Protocol } from 'puppeteer-core';
 import type {
     AgentCursorEvent,

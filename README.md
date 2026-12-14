@@ -31,7 +31,7 @@ pnpm run install:plugin
 ```
 
 That's it:
-- `pnpm install` installs Node dependencies and downloads Chrome/Chromium for Puppeteer (allowed in `pnpm-workspace.yaml`).
+- `pnpm install` installs Node dependencies. To use the `puppeteer` engine with its managed browser, run `pnpm exec puppeteer browsers install chrome` once.
 - `pnpm run install:plugin` runs [scripts/install-plugin.ps1](scripts/install-plugin.ps1), which builds the API (`dist/`) and UI (`ui/dist/`), copies `plugin.json`, `assets/`, `bin/ab.exe`, `rules/`, `skills/`, `dist/`, and `ui/dist/` into `%USERPROFILE%\.gemini\config\plugins\agent-browser-plugin\`, links `node_modules` via a directory junction (so keep the cloned `agentic_browser` folder on disk), and adds `<TargetDir>\bin` to the Windows User `PATH` (idempotently) as well as the current PowerShell session so `ab` (`ab.exe`) can be run from any directory.
 
 ### Verify in Antigravity
@@ -46,6 +46,25 @@ Discovered plugins are enabled by default. If it shows as disabled, enable it vi
 Once enabled, the `agentic-browser` skill and `rules/AGENTS.md` are active automatically. You can ask the AI:
 - *"Start the virtual browser UI & API and open https://example.com"*
 - *"Take an accessibility snapshot of the active virtual browser page"*
+
+---
+
+## Use installed Google Chrome on Windows
+
+With Google Chrome already installed, run these commands from the repository or the installed plugin directory.
+
+```powershell
+# One-time setup. Sign in to the sites you need, then close the setup window.
+.\scripts\New-AgentChromeProfile.ps1
+
+# Start or reuse the server and target it with ab in this PowerShell session.
+$env:AGENTIC_BROWSER_URL = & .\scripts\Start-AgentChrome.ps1
+ab pages create --url 'https://example.com' --snapshot
+```
+
+From source, run `pnpm install` and `pnpm run build` first. `New-AgentChromeProfile.ps1 -NoOpen` prepares the profile without opening the setup window. For a nonstandard Chrome installation, pass `-ChromePath` to the setup script.
+
+The Chrome server uses `http://127.0.0.1:3778` and opens a visible window with the persistent profile at `%LOCALAPPDATA%\AgenticBrowser\Chrome\agent`. It accepts one Chrome session and launches it over a private DevTools pipe, so Chrome does not ask you to approve attachment to your existing browser. You can set site permissions in the dedicated profile. Use `ab pages` or connect to the server's MCP endpoint at `/api/v1/mcp`. The profile boundary applies to the plugin's browser session. An agent with shell access runs with the permissions of its Windows account.
 
 ---
 
@@ -82,9 +101,9 @@ ab pages screenshot
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `PORT` | `3777` | HTTP/WS port for the Fastify API + UI server |
+| `PORT` | `3777` (`3778` in Chrome mode) | HTTP/WS port for the Fastify API + UI server |
 | `HOST` | `127.0.0.1` | Bind address for the server |
-| `BROWSER_ENGINE` | `camoufox` | Default browser engine (`camoufox` or `puppeteer`) |
+| `BROWSER_ENGINE` | `camoufox` | Default engine (`camoufox`, `puppeteer`, or `chrome`). In `chrome` mode the server only registers the dedicated Chrome instance. |
 | `AGENTIC_BROWSER_HEADLESS` | `true` | Set to `false` or `0` to launch visible Chrome windows |
 | `AGENTIC_BROWSER_DEFAULT_URL` | *(blank)* | Optional initial URL opened in the default page on server startup |
 | `AGENTIC_BROWSER_UI_DIR` | *(auto)* | Override path to built `ui/dist` static files |
